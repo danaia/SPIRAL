@@ -1,0 +1,12 @@
+{
+  "productName": "SPIRAL",
+  "version": "0.1.0",
+  "identifier": "com.danaia.spiral",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "SPIRAL", "width": 1200, "height": 800, "minWidth": 640, "minHeight": 540 }],
+    "security": { "csp": "default-src 'self'; style-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost" }
+  },
+  "bundle": { "active": false }
+}

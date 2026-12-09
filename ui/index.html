@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SPIRAL</title>
+  <link rel="stylesheet" href="pebble-tokens.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="terminal.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true"></span>SPIRAL</div>
+    <div class="actions">
+      <span class="select-control"><select id="theme" aria-label="Appearance">
+        <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+      </select></span>
+      <button id="open-models" type="button" aria-haspopup="dialog">Models</button>
+    </div>
+  </header>
+  <main>
+    <form id="setup" class="card setup">
+      <h2>Run setup</h2>
+      <div class="folder-field">
+        <label for="folder">Work folder</label>
+        <div class="folder-controls">
+          <input id="folder" placeholder="/home/you/project" required>
+          <button id="choose-folder" type="button" aria-label="Choose work folder">Choose…</button>
+        </div>
+      </div>
+      <label>Task<textarea id="brief" placeholder="Describe the task for the agents…" required maxlength="12000"></textarea></label>
+      <button class="primary" id="start" type="submit">Start run</button>
+    </form>
+    <section class="card workspace" aria-labelledby="workspace-title">
+      <header class="workspace-header">
+        <h1 id="workspace-title">Run workspace</h1>
+        <div class="actions">
+          <button id="stop" disabled>Stop run</button>
+          <button id="attach" disabled>Open Herdr</button>
+        </div>
+      </header>
+      <div class="roles" aria-label="Agent roles">
+        <button data-role="0" aria-pressed="true">Orchestrator</button>
+        <button data-role="1" aria-pressed="false">Builder</button>
+        <button data-role="2" aria-pressed="false">Tester</button>
+      </div>
+      <div class="terminal">
+        <div class="terminal-bar"><span id="role-status">No active run</span><span id="project"></span></div>
+        <div class="empty" id="empty">Start a run to see agent output</div>
+        <pre id="output" tabindex="0" aria-label="Agent terminal output" hidden></pre>
+      </div>
+      <form class="message" id="message">
+        <input id="followup" aria-label="Follow-up message" placeholder="Follow-up message" maxlength="12000" disabled required>
+        <button id="send" class="primary" type="submit" disabled>Queue message</button>
+      </form>
+      <div id="notice" role="status" aria-live="polite"></div>
+    </section>
+  </main>
+  <dialog id="model-dialog" aria-labelledby="model-title">
+    <form id="model-form">
+      <h2 id="model-title">Models</h2>
+      <fieldset>
+        <legend>Local</legend>
+        <label>Model endpoint<input id="endpoint" type="url" placeholder="http://100.102.192.7:1234/v1"></label>
+        <div class="provider-actions">
+          <button id="connect-local" type="button">Load local models</button>
+          <span class="provider-status" id="local-status" role="status"></span>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>OpenAI</legend>
+        <label>Project API key<input id="openai-key" type="password" autocomplete="off" spellcheck="false"></label>
+        <div class="provider-actions">
+          <button id="connect-openai" type="button">Connect OpenAI</button>
+          <span class="provider-status" id="openai-status" role="status"></span>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Agent models</legend>
+        <div id="role-models"></div>
+      </fieldset>
+      <footer class="actions model-footer">
+        <button id="cancel-models" type="button">Cancel</button>
+        <button class="primary" type="submit">Save models</button>
+      </footer>
+    </form>
+  </dialog>
+  <template id="role-model">
+    <div class="role-model">
+      <label class="role-provider"><span></span><span class="select-control"><select>
+        <option value="local">Local</option><option value="openai">OpenAI</option>
+      </select></span></label>
+      <label class="role-choice"><span>Model</span><span class="select-control"><select required></select></span></label>
+    </div>
+  </template>
+</body>
+</html>

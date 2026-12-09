@@ -1,0 +1,928 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs, io,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
+use tokio::{process::Command, sync::Mutex, time};
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, String>;
+const ROLES: [&str; 3] = ["orchestrator", "builder", "tester"];
+
+#[derive(Serialize, Deserialize)]
+struct Run {
+    id: String,
+    folder: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selections: Option<[ModelChoice; 3]>,
+    panes: [String; 3],
+}
+
+#[derive(Deserialize)]
+struct Request {
+    endpoint: String,
+    selections: [ModelChoice; 3],
+    folder: String,
+    brief: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ModelChoice {
+    provider: Provider,
+    model: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Provider {
+    Local,
+    Openai,
+}
+
+struct OpenAi {
+    key: String,
+    models: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Mail {
+    sender: String,
+    recipient: String,
+    message: String,
+}
+
+struct App {
+    root: PathBuf,
+    gate: Mutex<()>,
+    delivery_error: Mutex<Option<String>>,
+    openai: Mutex<Option<OpenAi>>,
+}
+
+fn err(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn timestamp() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .map_err(err)
+}
+
+fn save(path: &Path, value: &impl Serialize) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, serde_json::to_vec(value).map_err(err)?).map_err(err)?;
+    fs::rename(tmp, path).map_err(err)
+}
+
+impl App {
+    fn active(&self) -> Result<Option<Run>> {
+        match fs::read(self.root.join("active.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(err),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(err(error)),
+        }
+    }
+
+    fn enqueue(&self, run: &Run, mail: Mail) -> Result<()> {
+        if !ROLES.contains(&mail.recipient.as_str())
+            || mail.message.trim().is_empty()
+            || mail.message.len() > 48_000
+        {
+            return Err("Choose a role and enter a message of up to 12,000 characters.".into());
+        }
+        save(
+            &self.root.join(&run.id).join("mail").join(format!(
+                "{}-{}.json",
+                timestamp(),
+                Uuid::new_v4()
+            )),
+            &mail,
+        )
+    }
+
+    async fn dispatch(&self, run: &Run) -> Result<()> {
+        let mut paths = Vec::new();
+        let queue = self.root.join(&run.id).join("mail");
+        for entry in fs::read_dir(&queue)
+            .map_err(|error| format!("Could not open handoff queue for {}: {error}", run.id))?
+        {
+            let path = entry.map_err(err)?.path();
+            if path.extension().and_then(|value| value.to_str()) == Some("json") {
+                paths.push(path);
+            }
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        paths.sort_unstable();
+        let live = herdr_json(&run.id, &["agent", "list"]).await?;
+        let agents = live["agents"]
+            .as_array()
+            .ok_or("Invalid Herdr agent list")?;
+        let mut sent = [false; 3];
+
+        for path in paths {
+            let data = match fs::read(&path) {
+                Ok(data) => data,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "Could not read queued handoff {}: {error}",
+                        path.display()
+                    ))
+                }
+            };
+            let mail: Mail = serde_json::from_slice(&data).map_err(err)?;
+            let Some(index) = ROLES.iter().position(|role| *role == mail.recipient) else {
+                continue;
+            };
+            if sent[index] {
+                continue;
+            }
+            let agent = agents
+                .iter()
+                .find(|agent| agent["pane_id"] == run.panes[index]);
+            if agent.is_some_and(|agent| !ready_for_prompt(agent)) {
+                continue;
+            }
+            if agent.is_none() {
+                start_role(run, index).await?;
+                // Pi's integration can report readiness after Herdr detects the process.
+                let fresh = herdr_json(&run.id, &["agent", "list"]).await?;
+                if !fresh["agents"].as_array().is_some_and(|agents| {
+                    agents.iter().any(|agent| {
+                        agent["pane_id"] == run.panes[index] && ready_for_prompt(agent)
+                    })
+                }) {
+                    continue;
+                }
+            }
+
+            sent[index] = submit(run, index, &path, &mail).await?;
+            if index == 0
+                && mail.sender == "user"
+                && sent[index]
+                && !agents.iter().any(|agent| agent["pane_id"] == run.panes[1])
+            {
+                // Herdr serializes launches. Warm the builder while the orchestrator
+                // processes the brief, then refresh role state before more delivery.
+                if let Err(error) = start_role(run, 1).await {
+                    eprintln!("Builder warm-up failed: {error}");
+                }
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn ready_for_prompt(agent: &Value) -> bool {
+    agent["interactive_ready"].as_bool() != Some(false)
+        && matches!(
+            agent["state"].as_str().or(agent["agent_status"].as_str()),
+            Some("idle" | "done")
+        )
+}
+
+fn prompt_rejected_before_delivery(error: &str) -> bool {
+    // Herdr puts its JSON response on stdout even when the CLI exits with an error.
+    error
+        .lines()
+        .filter_map(|line| {
+            let start = line.find('{')?;
+            serde_json::from_str::<Value>(&line[start..]).ok()
+        })
+        .any(|response| {
+            matches!(
+                response["error"]["code"].as_str(),
+                Some("agent_not_found" | "agent_not_ready" | "agent_blocked")
+            )
+        })
+}
+
+async fn submit(run: &Run, index: usize, path: &Path, mail: &Mail) -> Result<bool> {
+    let id = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or("Invalid message ID")?;
+    let prompt = format!("[SPIRAL {id} from {}]\n{}", mail.sender, mail.message);
+    let submitting = path.with_extension("submitting");
+    match fs::rename(path, &submitting) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(format!(
+                "Could not claim handoff to {}: {error}",
+                mail.recipient
+            ))
+        }
+    }
+    let result = herdr(&run.id, &["agent", "prompt", &run.panes[index], &prompt]).await;
+    let destination = match &result {
+        Ok(_) => path.with_extension("sent"),
+        Err(error) if prompt_rejected_before_delivery(error) => path.to_path_buf(),
+        Err(_) => path.with_extension("failed"),
+    };
+    fs::rename(&submitting, &destination).map_err(|error| {
+        format!(
+            "Could not record handoff outcome for {}: {error}",
+            mail.recipient
+        )
+    })?;
+    match result {
+        Ok(_) => Ok(true),
+        Err(_) if destination == path => Ok(false),
+        Err(error) => Err(format!(
+            "Handoff to {} could not be confirmed: {error}",
+            mail.recipient
+        )),
+    }
+}
+
+const MAIL_INTERVAL: Duration = Duration::from_millis(120);
+
+async fn output(mut command: Command, deadline: Duration) -> Result<String> {
+    let program = command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
+    let result = time::timeout(
+        deadline,
+        command.kill_on_drop(true).stdin(Stdio::null()).output(),
+    )
+    .await
+    .map_err(|_| format!("{program} timed out"))?
+    .map_err(|error| format!("{program}: {error}"))?;
+    if result.status.success() {
+        Ok(String::from_utf8_lossy(&result.stdout).into_owned())
+    } else {
+        let error = String::from_utf8_lossy(&result.stderr);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        Err(format!("{program}: {} {}", error.trim(), stdout.trim()))
+    }
+}
+
+fn herdr_command() -> Command {
+    let mut command = Command::new("herdr");
+    for key in [
+        "HERDR_ENV",
+        "HERDR_SOCKET_PATH",
+        "HERDR_PANE_ID",
+        "HERDR_SESSION",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
+
+async fn herdr(id: &str, args: &[&str]) -> Result<String> {
+    let mut command = herdr_command();
+    command.args(["--session", id]).args(args);
+    let deadline = if args.starts_with(&["agent", "start"]) {
+        65
+    } else {
+        5
+    };
+    output(command, Duration::from_secs(deadline)).await
+}
+
+async fn herdr_json(id: &str, args: &[&str]) -> Result<Value> {
+    let response: Value = serde_json::from_str(&herdr(id, args).await?).map_err(err)?;
+    Ok(response.get("result").cloned().unwrap_or(response))
+}
+
+async fn start_role(run: &Run, index: usize) -> Result<()> {
+    let instruction = match index {
+        0 => "Coordinate this software task. For a work request, your action is to call delegate once with recipient builder and a focused assignment including acceptance checks. Builder delegates verification to tester. Leave implementation and verification to those roles. On a tester report, summarize what passed or what remains.",
+        1 => "Implement the assignment in this project. Preserve unrelated work. Run targeted checks. After edits and checks finish, call delegate by itself to hand tester a concise summary and exact check commands. Send real blockers to orchestrator.",
+        _ => "Independently run the requested project checks. Do not edit files. After the checks, you must call the delegate tool by itself before ending your turn. Send actionable failures to builder or send the successful check results to orchestrator. A plain text reply does not deliver your report.",
+    };
+    let model = if let Some(selections) = &run.selections {
+        let choice = &selections[index];
+        let provider = match choice.provider {
+            Provider::Local => "spiral",
+            Provider::Openai => "openai",
+        };
+        format!("{provider}/{}", choice.model)
+    } else {
+        format!(
+            "spiral/{}",
+            run.model.as_deref().ok_or("No model saved for this run.")?
+        )
+    };
+    let mut args = vec![
+        "agent",
+        "start",
+        ROLES[index],
+        "--kind",
+        "pi",
+        "--pane",
+        &run.panes[index],
+        "--timeout",
+        "60000",
+        "--",
+        "--model",
+        &model,
+        "--thinking",
+        "off",
+        "--no-approve",
+        "--no-mcp",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--append-system-prompt",
+        instruction,
+    ];
+    if index == 0 {
+        args.extend(["--exclude-tools", "bash,edit,write"]);
+    }
+    herdr(&run.id, &args).await?;
+    Ok(())
+}
+
+fn field(value: &Value, key: &str) -> Result<String> {
+    value[key]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Herdr omitted {key}: {value}"))
+}
+
+#[tauri::command]
+async fn models(endpoint: String) -> Result<Vec<String>> {
+    let mut url = reqwest::Url::parse(endpoint.trim()).map_err(err)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(
+            "Enter an HTTP or HTTPS model endpoint without credentials or query parameters.".into(),
+        );
+    }
+    url.set_path(&format!("{}/models", url.path().trim_end_matches('/')));
+    fetch_models(url, None).await
+}
+
+async fn fetch_models(url: reqwest::Url, key: Option<&str>) -> Result<Vec<String>> {
+    let request = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(err)?
+        .get(url);
+    let request = match key {
+        Some(key) => request.bearer_auth(key),
+        None => request,
+    };
+    let response: Value = request
+        .send()
+        .await
+        .map_err(err)?
+        .error_for_status()
+        .map_err(err)?
+        .json()
+        .await
+        .map_err(err)?;
+    let data = response["data"]
+        .as_array()
+        .ok_or("Expected an OpenAI-compatible model list.")?;
+    Ok(data
+        .iter()
+        .filter_map(|model| model["id"].as_str().map(str::to_owned))
+        .collect())
+}
+
+#[tauri::command]
+async fn connect_openai(app: tauri::State<'_, App>, api_key: String) -> Result<Vec<String>> {
+    let key = if api_key.trim().is_empty() {
+        std::env::var("OPENAI_API_KEY").map_err(|_| "Enter an OpenAI project API key.")?
+    } else {
+        api_key
+    };
+    let key = key.trim();
+    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err("Enter a valid OpenAI project API key.".into());
+    }
+
+    let url = reqwest::Url::parse("https://api.openai.com/v1/models").map_err(err)?;
+    let available = fetch_models(url, Some(key)).await?;
+    let mut pi = Command::new("pi");
+    pi.args(["--no-extensions", "--no-mcp", "--list-models", "openai"])
+        .env("OPENAI_API_KEY", key)
+        .current_dir(&app.root);
+    let supported = output(pi, Duration::from_secs(10)).await?;
+    let mut models: Vec<String> = supported
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            match (fields.next(), fields.next()) {
+                (Some("openai"), Some(model)) if available.iter().any(|id| id == model) => {
+                    Some(model.to_owned())
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    models.sort_unstable();
+    models.dedup();
+    if models.is_empty() {
+        return Err(
+            "Your OpenAI project and this Pi installation have no models in common.".into(),
+        );
+    }
+    *app.openai.lock().await = Some(OpenAi {
+        key: key.to_owned(),
+        models: models.clone(),
+    });
+    Ok(models)
+}
+
+#[tauri::command]
+async fn openai_models(app: tauri::State<'_, App>) -> Result<Vec<String>> {
+    Ok(app
+        .openai
+        .lock()
+        .await
+        .as_ref()
+        .map(|profile| profile.models.clone())
+        .unwrap_or_default())
+}
+
+async fn setup(root: &Path, run: &mut Run, endpoint: &str, openai_key: Option<&str>) -> Result<()> {
+    let directory = root.join(&run.id);
+    let pi = directory.join("pi");
+    private_dir(&pi.join("extensions"))?;
+    private_dir(&directory.join("mail"))?;
+    let mut local_models = Vec::new();
+    if let Some(selections) = &run.selections {
+        for choice in selections
+            .iter()
+            .filter(|choice| choice.provider == Provider::Local)
+        {
+            if !local_models.contains(&choice.model.as_str()) {
+                local_models.push(choice.model.as_str());
+            }
+        }
+    } else if let Some(model) = &run.model {
+        local_models.push(model);
+    }
+    if !local_models.is_empty() {
+        save(
+            &pi.join("models.json"),
+            &json!({"providers": {"spiral": {
+                "baseUrl": endpoint, "api": "openai-completions", "apiKey": "lm-studio",
+                "models": local_models.iter().map(|model| json!({"id": model, "name": model})).collect::<Vec<_>>()
+            }}}),
+        )?;
+    }
+    fs::write(
+        pi.join("extensions/delegate.ts"),
+        include_str!("delegate.mjs"),
+    )
+    .map_err(err)?;
+    let config = directory.join("herdr.toml");
+    fs::write(&config, "onboarding = false\n[terminal]\ndefault_shell = \"/bin/bash\"\nshell_mode = \"non_login\"\n[update]\nversion_check = false\nmanifest_check = false\n[session]\nresume_agents_on_restore = true\nstartup_per_agent_delay_ms = 500\n").map_err(err)?;
+
+    let mut install = herdr_command();
+    install
+        .args(["integration", "install", "pi"])
+        .env("PI_CODING_AGENT_DIR", &pi);
+    output(install, Duration::from_secs(10)).await?;
+
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(directory.join("herdr.log"))
+        .map_err(err)?;
+    let mut server = herdr_command();
+    server
+        .args(["--session", &run.id, "server"])
+        .env("PI_CODING_AGENT_DIR", &pi)
+        .env("PI_OFFLINE", "1")
+        .env("HERDR_CONFIG_PATH", config)
+        .env("SPIRAL_MAIL", directory.join("mail"))
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(err)?)
+        .stderr(log);
+    server.env_remove("OPENAI_API_KEY");
+    if let Some(key) = openai_key {
+        server.env("OPENAI_API_KEY", key);
+    }
+    server.process_group(0);
+    let mut child = server.spawn().map_err(err)?;
+    tauri::async_runtime::spawn(async move {
+        let _ = child.wait().await;
+    });
+
+    let mut ready = false;
+    for _ in 0..40 {
+        if herdr(&run.id, &["workspace", "list"]).await.is_ok() {
+            ready = true;
+            break;
+        }
+        time::sleep(Duration::from_millis(100)).await;
+    }
+    if !ready {
+        return Err(format!(
+            "Herdr did not start. See {}",
+            directory.join("herdr.log").display()
+        ));
+    }
+
+    let folder = run
+        .folder
+        .to_str()
+        .ok_or("Project path must be valid UTF-8.")?;
+    let workspace = herdr_json(
+        &run.id,
+        &[
+            "workspace",
+            "create",
+            "--cwd",
+            folder,
+            "--label",
+            "SPIRAL",
+            "--env",
+            "SPIRAL_ROLE=orchestrator",
+            "--no-focus",
+        ],
+    )
+    .await?;
+    run.panes[0] = field(&workspace["root_pane"], "pane_id")
+        .map_err(|error| format!("{error}; workspace: {workspace}"))?;
+    for (index, direction) in [(1, "right"), (2, "down")] {
+        let role = format!("SPIRAL_ROLE={}", ROLES[index]);
+        let split = herdr_json(
+            &run.id,
+            &[
+                "pane",
+                "split",
+                &run.panes[index - 1],
+                "--direction",
+                direction,
+                "--cwd",
+                folder,
+                "--env",
+                &role,
+                "--no-focus",
+            ],
+        )
+        .await?;
+        run.panes[index] =
+            field(&split["pane"], "pane_id").map_err(|error| format!("{error}; split: {split}"))?;
+    }
+    for (pane, role) in run.panes.iter().zip(ROLES) {
+        herdr(&run.id, &["pane", "rename", pane, role]).await?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn choose_work_folder(
+    window: tauri::WebviewWindow,
+    current: String,
+) -> Result<Option<String>> {
+    let mut dialog = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Choose work folder")
+        .set_can_create_directories(true);
+    let current = Path::new(&current);
+    if current.is_absolute() && current.is_dir() {
+        dialog = dialog.set_directory(current);
+    }
+
+    let (send, receive) = tokio::sync::oneshot::channel();
+    dialog.pick_folder(move |path| {
+        let _ = send.send(path);
+    });
+    let Some(path) = receive.await.map_err(err)? else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(err)?;
+    path.into_os_string()
+        .into_string()
+        .map(Some)
+        .map_err(|_| "Choose a folder whose path uses valid UTF-8.".into())
+}
+
+#[tauri::command]
+async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
+    let _guard = app.gate.lock().await;
+    if app.active()?.is_some() {
+        return Err("Stop the current run before starting another.".into());
+    }
+    if request.brief.trim().is_empty() || request.brief.len() > 48_000 {
+        return Err("Enter a task of up to 12,000 characters.".into());
+    }
+    let folder = fs::canonicalize(&request.folder)
+        .map_err(|error| format!("Could not open work folder {}: {error}", request.folder))?;
+    if !folder.is_dir() || folder.parent().is_none() {
+        return Err("Choose a project directory.".into());
+    }
+    let endpoint = request.endpoint.trim().trim_end_matches('/');
+    let local: Vec<&ModelChoice> = request
+        .selections
+        .iter()
+        .filter(|choice| choice.provider == Provider::Local)
+        .collect();
+    if !local.is_empty() {
+        let available = models(endpoint.to_owned()).await?;
+        if let Some(choice) = local
+            .into_iter()
+            .find(|choice| !available.contains(&choice.model))
+        {
+            return Err(format!(
+                "The local endpoint does not list {}.",
+                choice.model
+            ));
+        }
+    }
+
+    let openai_key = {
+        let selections: Vec<&ModelChoice> = request
+            .selections
+            .iter()
+            .filter(|choice| choice.provider == Provider::Openai)
+            .collect();
+        if selections.is_empty() {
+            None
+        } else {
+            let openai = app.openai.lock().await;
+            let profile = openai
+                .as_ref()
+                .ok_or("Connect OpenAI in Models before starting the run.")?;
+            if let Some(choice) = selections
+                .into_iter()
+                .find(|choice| !profile.models.contains(&choice.model))
+            {
+                return Err(format!(
+                    "The connected OpenAI project does not list {} for Pi.",
+                    choice.model
+                ));
+            }
+            Some(profile.key.clone())
+        }
+    };
+    let mut run = Run {
+        id: format!("spiral-{}", Uuid::new_v4().simple()),
+        folder,
+        model: None,
+        selections: Some(request.selections),
+        panes: Default::default(),
+    };
+    let result = async {
+        setup(&app.root, &mut run, endpoint, openai_key.as_deref()).await?;
+        app.enqueue(
+            &run,
+            Mail {
+                sender: "user".into(),
+                recipient: "orchestrator".into(),
+                message: request.brief,
+            },
+        )?;
+        save(&app.root.join("active.json"), &run)
+    }
+    .await;
+    if result.is_err() {
+        let _ = herdr(&run.id, &["server", "stop"]).await;
+    } else {
+        *app.delivery_error.lock().await = None;
+    }
+    result
+}
+
+#[tauri::command]
+async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
+    let Some(run) = app.active()? else {
+        return Ok(Value::Null);
+    };
+    let pane = run.panes.get(role).ok_or("Invalid role")?;
+    let agents = herdr_json(&run.id, &["agent", "list"]).await;
+    let terminal = if agents.is_ok() {
+        herdr(
+            &run.id,
+            &[
+                "pane", "read", pane, "--lines", "500", "--format", "ansi", "--raw",
+            ],
+        )
+        .await
+        .unwrap_or_else(|error| error)
+    } else {
+        String::new()
+    };
+    Ok(
+        json!({"run": run, "agents": agents.as_ref().ok().and_then(|a| a["agents"].as_array()),
+        "terminal": terminal, "error": agents.err().or(app.delivery_error.lock().await.clone())}),
+    )
+}
+
+#[tauri::command]
+async fn queue(app: tauri::State<'_, App>, recipient: String, message: String) -> Result<()> {
+    let _guard = app.gate.lock().await;
+    let run = app.active()?.ok_or("Start a run first.")?;
+    app.enqueue(
+        &run,
+        Mail {
+            sender: "user".into(),
+            recipient,
+            message,
+        },
+    )
+}
+
+#[tauri::command]
+async fn stop(app: tauri::State<'_, App>) -> Result<()> {
+    let _guard = app.gate.lock().await;
+    if let Some(run) = app.active()? {
+        if let Err(error) = herdr(&run.id, &["server", "stop"]).await {
+            if !error.contains("not running") && !error.contains("no server") {
+                return Err(error);
+            }
+        }
+        fs::remove_file(app.root.join("active.json")).map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn attach(app: tauri::State<'_, App>) -> Result<()> {
+    let run = app.active()?.ok_or("Start a run first.")?;
+    for candidate in ["kitty", "foot", "alacritty", "x-terminal-emulator"] {
+        let mut terminal = Command::new(candidate);
+        match terminal.args(["-e", "herdr", "--session", &run.id]).spawn() {
+            Ok(mut child) => {
+                tauri::async_runtime::spawn(async move {
+                    let _ = child.wait().await;
+                });
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(err(error)),
+        }
+    }
+    Err("No supported terminal found.".into())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|handle| {
+            let root = handle.path().app_local_data_dir()?;
+            private_dir(&root).map_err(io::Error::other)?;
+            let instance = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .mode(0o600)
+                .open(root.join("instance.lock"))?;
+            match instance.try_lock() {
+                Ok(()) => {
+                    handle.manage(instance);
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    eprintln!("SPIRAL is already open.");
+                    handle.handle().exit(0);
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
+            handle.manage(App {
+                root,
+                gate: Mutex::new(()),
+                delivery_error: Mutex::new(None),
+                openai: Mutex::new(None),
+            });
+            let handle = handle.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let app = handle.state::<App>();
+                let mut poll = time::interval(MAIL_INTERVAL);
+                poll.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+                loop {
+                    poll.tick().await;
+                    let Ok(_guard) = app.gate.try_lock() else {
+                        continue;
+                    };
+                    let Ok(Some(run)) = app.active() else {
+                        continue;
+                    };
+                    if let Err(error) = app.dispatch(&run).await {
+                        *app.delivery_error.lock().await = Some(error);
+                    }
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            models,
+            connect_openai,
+            openai_models,
+            choose_work_folder,
+            start,
+            snapshot,
+            queue,
+            stop,
+            attach
+        ])
+        .run(tauri::generate_context!())
+        .expect("Could not run SPIRAL");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_only_explicit_herdr_rejections() {
+        assert!(prompt_rejected_before_delivery(
+            r#"herdr: {"error":{"code":"agent_not_found","message":"target unavailable"}}"#
+        ));
+        assert!(prompt_rejected_before_delivery(
+            r#"herdr: {"error":{"code":"agent_not_ready"}}"#
+        ));
+        assert!(!prompt_rejected_before_delivery(
+            r#"herdr: {"error":{"code":"agent_prompt_stalled"}}"#
+        ));
+        assert!(!prompt_rejected_before_delivery("herdr timed out"));
+    }
+
+    #[test]
+    #[ignore = "requires Pi, Herdr and access to the configured LM Studio server"]
+    fn live_delegation() {
+        tauri::async_runtime::block_on(async {
+            let root = std::env::temp_dir().join(format!("spiral-test-{}", Uuid::new_v4()));
+            let folder = root.join("project");
+            private_dir(&folder).unwrap();
+            let app = App {
+                root: root.clone(),
+                gate: Mutex::new(()),
+                delivery_error: Mutex::new(None),
+                openai: Mutex::new(None),
+            };
+            let mut run = Run {
+                id: format!("spiral-test-{}", Uuid::new_v4().simple()),
+                folder,
+                model: None,
+                selections: Some(std::array::from_fn(|_| ModelChoice {
+                    provider: Provider::Local,
+                    model: "qwen/qwen4-35b-a3b".into(),
+                })),
+                panes: Default::default(),
+            };
+            let began = time::Instant::now();
+            let result: Result<()> = async {
+                setup(&root, &mut run, "http://100.102.192.7:1234/v1", None).await?;
+                app.enqueue(&run, Mail {
+                    sender: "user".into(), recipient: "orchestrator".into(),
+                    message: "Smoke test. Call delegate with recipient builder and this assignment: create note.txt containing spiral, then call delegate with recipient tester and ask them to read the file and send the result to orchestrator. Only builder should write the file. Work stays inside this temporary directory.".into(),
+                })?;
+                let deadline = time::Instant::now() + Duration::from_secs(110);
+                while time::Instant::now() < deadline {
+                    app.dispatch(&run).await?;
+                    if fs::read_to_string(run.folder.join("note.txt")).is_ok_and(|text| text.trim() == "spiral") {
+                        let mail = root.join(&run.id).join("mail");
+                        let tester_report = fs::read_dir(mail).map_err(err)?
+                            .filter_map(std::result::Result::ok)
+                            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "sent"))
+                            .filter_map(|entry| serde_json::from_slice::<Mail>(&fs::read(entry.path()).ok()?).ok())
+                            .any(|message| message.sender == "tester" && message.recipient == "orchestrator");
+                        if tester_report {
+                            eprintln!("Orchestrator, builder and tester handoffs completed in {:.2?}", began.elapsed());
+                            return Ok(());
+                        }
+                    }
+                    time::sleep(MAIL_INTERVAL).await;
+                }
+                for pane in &run.panes {
+                    eprintln!("{}", herdr(&run.id, &["pane", "read", pane, "--lines", "35", "--format", "text"]).await.unwrap_or_default());
+                }
+                Err("Timed out waiting for the tester report".into())
+            }.await;
+            let _ = herdr(&run.id, &["server", "stop"]).await;
+            if result.is_ok() {
+                fs::remove_dir_all(&root).unwrap();
+            }
+            result.unwrap_or_else(|error| panic!("{error}. Test state: {}", root.display()));
+        });
+    }
+}
