@@ -24,6 +24,6 @@ Open **Models** to load local models or connect an OpenAI project API key. Assig
 
 New runs use the local model's advertised context limit and compact before filling it. SPIRAL keeps a rolling checkpoint for each role and recalls brief excerpts and outcomes from earlier runs in the same work folder. Recall is bounded, redacts common credential formats, and is shared as background with the models selected for that run. The Linux chimes use PipeWire's `pw-play`.
 
-For Blender work, start the Blender Lab add-on on `127.0.0.1:9876` and enable **Blender MCP** before starting a run. The builder can inspect and edit the live scene. The tester receives the scene inspection tool. Use the task brief to specify any file you want the builder to save.
+For Blender work, start the Blender Lab add-on on `127.0.0.1:9876` and enable **Work in live Blender** before starting a run. The builder can inspect and edit the live scene. The tester receives the scene inspection tool. Use the task brief to specify any file you want the builder to save.
 
 Attach up to four PNG, JPEG, or WebP images per prompt using **Attach images…** or by pasting them into the task field. Images are sent as visual references to the selected role’s vision-capable model and can follow the assignment to later vision-enabled roles. SPIRAL keeps submitted attachments with the run. Strata must have its vision projector enabled and advertise image input in the model catalog.

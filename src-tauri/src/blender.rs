@@ -14,9 +14,11 @@ result = {
     "name": scene.name,
     "file": bpy.data.filepath,
     "frame": scene.frame_current,
+    "mode": bpy.context.mode,
     "object_count": len(scene.objects),
     "objects": [
-        {"name": obj.name, "type": obj.type, "location": list(obj.location)}
+        {"name": obj.name, "type": obj.type, "location": list(obj.location),
+         "dimensions": list(obj.dimensions), "visible": obj.visible_get()}
         for obj in list(scene.objects)[:100]
     ],
 }
@@ -71,7 +73,7 @@ fn execute(code: &str, timeout: Duration) -> super::Result<Value> {
 fn scene_tool() -> Value {
     json!({
         "name": "get_scene_info",
-        "description": "Read the scene, open file, frame and up to 100 object names, types and locations in the running Blender instance.",
+        "description": "Read the scene, open file, frame and up to 100 object names, types, locations, dimensions and viewport visibility in the running Blender instance.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
         "annotations": {"readOnlyHint": true, "openWorldHint": false}
     })
