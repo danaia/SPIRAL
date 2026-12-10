@@ -1,6 +1,7 @@
 mod attachments;
 mod audio;
 mod blender;
+mod knowledge;
 mod memory;
 mod metrics;
 mod profiles;
@@ -246,7 +247,7 @@ impl App {
                 }
             }
 
-            sent[index] = submit(run, index, &path, &mail).await?;
+            sent[index] = submit(&self.root, run, index, &path, &mail).await?;
             if index == 0
                 && mail.sender == "user"
                 && sent[index]
@@ -338,12 +339,19 @@ fn prompt_rejected_before_delivery(error: &str) -> bool {
     )
 }
 
-async fn submit(run: &Run, index: usize, path: &Path, mail: &Mail) -> Result<bool> {
+async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) -> Result<bool> {
     let id = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .ok_or("Invalid message ID")?;
-    let prompt = format!("[SPIRAL {id} from {}]\n{}", mail.sender, mail.message);
+    let mut prompt = format!("[SPIRAL {id} from {}]\n{}", mail.sender, mail.message);
+    if mail.sender == "user" {
+        let lessons = knowledge::recall(root, &run.folder, &mail.message);
+        if !lessons.is_empty() {
+            prompt.push_str("\n\nHistorical project outcomes (evidence to evaluate against the current task):\n");
+            prompt.push_str(&lessons);
+        }
+    }
     let submitting = path.with_extension("submitting");
     match fs::rename(path, &submitting) {
         Ok(()) => {}
@@ -538,7 +546,11 @@ async fn start_role(root: &Path, run: &Run, index: usize) -> Result<()> {
         args.extend(["--exclude-tools", "edit,write"]);
     }
     let prompt = profiles::prompt_path(&root.join(&run.id), ROLES[index]);
-    if !run.profiles.is_empty() {
+    if run
+        .profiles
+        .iter()
+        .any(|profile| profile.id != profiles::GENERAL_PROGRAMMING)
+    {
         if !prompt.is_file() {
             return Err(format!(
                 "Run profile snapshot is missing: {}",
@@ -1119,14 +1131,35 @@ async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
     };
     let directory = app.root.join(&run.id);
     let completion = verified_completion(&directory.join("mail"))?;
+    let feedback = completion
+        .as_deref()
+        .and_then(|id| knowledge::feedback(&directory, id));
     let images: Vec<attachments::Image> = fs::read(directory.join("last-images.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     Ok(
         json!({"run": run, "agents": agents.as_ref().ok().and_then(|a| a["agents"].as_array()),
-        "terminal": terminal, "completion": completion, "images": images,
+        "terminal": terminal, "completion": completion, "feedback": feedback, "images": images,
         "error": agents.err().or(app.delivery_error.lock().await.clone())}),
+    )
+}
+
+#[tauri::command]
+async fn rate_outcome(
+    app: tauri::State<'_, App>,
+    completion: String,
+    accepted: bool,
+) -> Result<()> {
+    let _guard = app.gate.lock().await;
+    let run = app.active()?.ok_or("There is no active run.")?;
+    let directory = app.root.join(run.id);
+    if verified_completion(&directory.join("mail"))?.as_deref() != Some(&completion) {
+        return Err("This verification has been superseded.".into());
+    }
+    save(
+        &directory.join(format!("feedback-{completion}.json")),
+        &accepted,
     )
 }
 
@@ -1289,6 +1322,7 @@ fn main() {
             audio::play_chime,
             snapshot,
             completion_metrics,
+            rate_outcome,
             attachment_preview,
             queue,
             stop,
