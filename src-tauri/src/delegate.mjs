@@ -22,6 +22,42 @@ export default function register(pi) {
   const recipients = routes[sender];
   if (!folder || !recipients) return;
 
+  let images = [];
+  pi.on("input", (event, ctx) => {
+    images = [];
+    const id = /^\[SPIRAL (\d+-[0-9a-f-]{36}) from (?:user|orchestrator|builder|tester)\]\n/.exec(event.text)?.[1];
+    if (!id) return;
+    for (const status of ["submitting", "sent"]) {
+      try {
+        const mail = JSON.parse(readFileSync(join(folder, `${id}.${status}`), "utf8"));
+        images = (mail.images ?? []).slice(0, 4).filter(image =>
+          /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(image.id)
+          && ["image/png", "image/jpeg", "image/webp"].includes(image.mime_type)
+        );
+        break;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    if (!images.length) return;
+    if (!ctx.model?.input?.includes("image")) {
+      return {
+        action: "transform",
+        text: `${event.text}\n\nReference images were supplied. This role uses a text-only model, so use the sending agent's written findings.`,
+      };
+    }
+    const content = images.map(image => ({
+      type: "image",
+      mimeType: image.mime_type,
+      data: readFileSync(join(folder, "..", "images", image.id)).toString("base64"),
+    }));
+    return {
+      action: "transform",
+      text: `${event.text}\n\nReference images: ${images.map(image => image.name).join(", ")}. Include any relevant visual findings in your handoff.`,
+      images: [...(event.images ?? []), ...content],
+    };
+  });
+
   pi.registerTool({
     name: "delegate",
     label: "Delegate",
@@ -31,7 +67,7 @@ export default function register(pi) {
       message: Type.String({ minLength: 1, maxLength: 12000 }),
     }),
     async execute(_id, { recipient, message }) {
-      return queue(folder, { sender, recipient, message });
+      return queue(folder, { sender, recipient, message, images });
     },
   });
 

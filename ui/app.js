@@ -31,6 +31,7 @@ const terminalPositions = roles.map(() => ({ top: 0, follow: true }));
 let renderedTerminal;
 let displayedRun;
 get("folder").value = localStorage.getItem("spiral-work-folder") ?? "";
+get("blender-mcp").checked = localStorage.getItem("spiral-blender-mcp") === "true";
 
 let lastCompletion;
 let completionSeen = false;
@@ -80,12 +81,13 @@ function notice(message, error = false) {
 }
 
 function controls() {
-  for (const id of ["folder", "choose-folder"]) get(id).disabled = busy || active;
-  for (const id of ["open-models", "prompt", "submit-prompt"]) get(id).disabled = busy;
+  for (const id of ["folder", "choose-folder", "blender-mcp"]) get(id).disabled = busy || active;
+  for (const id of ["open-models", "prompt", "submit-prompt", "attach-images"]) get(id).disabled = busy;
   for (const id of ["stop", "attach"]) get(id).disabled = busy || !active;
   get("prompt-label").textContent = active ? `Message to ${tabs[role].textContent}` : "Task";
   get("prompt").placeholder = active ? "Write a follow-up…" : "Describe the task for the agents…";
   get("submit-prompt").textContent = active ? "Queue message" : "Start run";
+  for (const button of get("attachment-list").querySelectorAll("button")) button.disabled = busy;
 }
 
 const defaults = {
@@ -210,6 +212,7 @@ async function refresh() {
     active = Boolean(snapshot);
     controls();
     if (selected !== role) return;
+    void restoreSentImages(snapshot?.images);
     showCompletion(snapshot?.completion);
     if (displayedRun !== snapshot?.run.id) {
       displayedRun = snapshot?.run.id;
@@ -219,7 +222,10 @@ async function refresh() {
     const agent = snapshot?.agents?.find(item => item.pane_id === snapshot.run.panes[selected]);
     get("role-status").textContent = !active ? "No active run" : snapshot.error && !snapshot.agents
       ? "Herdr unavailable" : agent?.state ?? agent?.agent_status ?? "Waiting for assignment";
-    if (snapshot) get("folder").value = snapshot.run.folder;
+    if (snapshot) {
+      get("folder").value = snapshot.run.folder;
+      get("blender-mcp").checked = Boolean(snapshot.run.blender_mcp);
+    }
     get("project").textContent = snapshot?.run.folder ?? "";
     get("empty").hidden = active;
     const output = get("output");
@@ -298,23 +304,29 @@ get("setup").addEventListener("submit", event => {
     return;
   }
 
+  const target = role;
   action(async () => {
+    const images = await readUploads();
     if (active) {
-      const recipient = roles[role];
-      const roleName = tabs[role].textContent;
-      await invoke("queue", { recipient, message });
+      const recipient = roles[target];
+      const roleName = tabs[target].textContent;
+      await invoke("queue", { recipient, message, images });
       notice(`Message queued for ${roleName}.`);
     } else {
       notice("Starting Herdr…");
-      const request = { ...config, folder: get("folder").value, brief: message };
+      const request = {
+        ...config, folder: get("folder").value, brief: message, blender_mcp: get("blender-mcp").checked, images,
+      };
       await invoke("start", { request });
       active = true;
       chime("start");
       localStorage.setItem("spiral-work-folder", request.folder);
+      localStorage.setItem("spiral-blender-mcp", String(request.blender_mcp));
       tabs[0].click();
       notice("Task queued for Orchestrator.");
     }
     prompt.value = "";
+    clearDraftImages();
     showCompletion(null);
   });
 });
@@ -328,7 +340,10 @@ get("stop").addEventListener("click", () => {
     notice("Run stopped.");
   });
 });
-if (window.__TAURI__) {
-  refresh();
-  setInterval(refresh, 850);
-}
+
+document.addEventListener("DOMContentLoaded", () => {
+  if (window.__TAURI__) {
+    refresh();
+    setInterval(refresh, 850);
+  }
+});

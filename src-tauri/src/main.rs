@@ -1,4 +1,6 @@
+mod attachments;
 mod audio;
+mod blender;
 mod memory;
 mod metrics;
 
@@ -28,6 +30,10 @@ struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selections: Option<[ModelChoice; 3]>,
     panes: [String; 3],
+    #[serde(default)]
+    blender_mcp: bool,
+    #[serde(default)]
+    image_inputs: Option<[bool; 3]>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +42,10 @@ struct Request {
     selections: [ModelChoice; 3],
     folder: String,
     brief: String,
+    #[serde(default)]
+    blender_mcp: bool,
+    #[serde(default)]
+    images: Vec<attachments::Upload>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -54,6 +64,7 @@ enum Provider {
 struct OpenAi {
     key: String,
     models: Vec<String>,
+    image_models: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,6 +74,8 @@ struct Mail {
     message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verified_assignment: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<attachments::Image>,
 }
 
 struct App {
@@ -106,7 +119,7 @@ impl App {
         }
     }
 
-    fn enqueue(&self, run: &Run, mail: Mail) -> Result<()> {
+    fn enqueue(&self, run: &Run, mail: &Mail) -> Result<()> {
         if !ROLES.contains(&mail.recipient.as_str())
             || mail.message.trim().is_empty()
             || mail.message.len() > 48_000
@@ -119,8 +132,50 @@ impl App {
                 timestamp(),
                 Uuid::new_v4()
             )),
-            &mail,
+            mail,
         )
+    }
+
+    fn enqueue_user(
+        &self,
+        run: &Run,
+        recipient: String,
+        message: String,
+        uploads: Vec<attachments::Upload>,
+    ) -> Result<()> {
+        if !uploads.is_empty() {
+            let index = ROLES
+                .iter()
+                .position(|role| *role == recipient)
+                .ok_or("Choose an agent role.")?;
+            let support = run
+                .image_inputs
+                .ok_or("Start a new run to attach images.")?;
+            if !support[index] {
+                return Err(format!("The selected {} model does not accept images. Choose a vision-capable model and start a new run.", ROLES[index]));
+            }
+        }
+        let directory = self.root.join(&run.id);
+        let images = attachments::store(&directory, uploads)?;
+        let mail = Mail {
+            sender: "user".into(),
+            recipient,
+            message,
+            verified_assignment: None,
+            images,
+        };
+        if let Err(error) = self.enqueue(run, &mail) {
+            attachments::remove(&directory, &mail.images);
+            return Err(error);
+        }
+        let state = directory.join("last-images.json");
+        if let Err(error) = save(&state, &mail.images) {
+            eprintln!(
+                "Could not update attachment history for {}: {error}",
+                run.id
+            );
+        }
+        Ok(())
     }
 
     async fn dispatch(&self, run: &Run) -> Result<bool> {
@@ -430,14 +485,18 @@ async fn start_role(run: &Run, index: usize) -> Result<()> {
         "--thinking",
         "off",
         "--no-approve",
-        "--no-mcp",
         "--no-skills",
         "--no-prompt-templates",
         "--append-system-prompt",
         instruction,
     ];
+    if !run.blender_mcp || index == 0 {
+        args.push("--no-mcp");
+    }
     if index == 0 {
         args.extend(["--exclude-tools", "bash,edit,write"]);
+    } else if index == 2 && run.blender_mcp {
+        args.extend(["--exclude-tools", "mcp__blender__execute_blender_code"]);
     }
     herdr(&run.id, &args).await?;
     Ok(())
@@ -520,20 +579,19 @@ async fn connect_openai(app: tauri::State<'_, App>, api_key: String) -> Result<V
         .env("OPENAI_API_KEY", key)
         .current_dir(&app.root);
     let supported = output(pi, Duration::from_secs(10)).await?;
-    let mut models: Vec<String> = supported
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            match (fields.next(), fields.next()) {
-                (Some("openai"), Some(model))
-                    if available.iter().any(|entry| entry["id"] == model) =>
-                {
-                    Some(model.to_owned())
+    let mut images = Vec::new();
+    let mut models = Vec::new();
+    for line in supported.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if let ["openai", model, _, _, _, image_support] = fields.as_slice() {
+            if available.iter().any(|entry| entry["id"] == *model) {
+                models.push((*model).to_owned());
+                if *image_support == "yes" {
+                    images.push((*model).to_owned());
                 }
-                _ => None,
             }
-        })
-        .collect();
+        }
+    }
     models.sort_unstable();
     models.dedup();
     if models.is_empty() {
@@ -544,6 +602,7 @@ async fn connect_openai(app: tauri::State<'_, App>, api_key: String) -> Result<V
     *app.openai.lock().await = Some(OpenAi {
         key: key.to_owned(),
         models: models.clone(),
+        image_models: images,
     });
     Ok(models)
 }
@@ -557,6 +616,19 @@ async fn openai_models(app: tauri::State<'_, App>) -> Result<Vec<String>> {
         .as_ref()
         .map(|profile| profile.models.clone())
         .unwrap_or_default())
+}
+
+fn local_model_accepts_images(model: &Value) -> bool {
+    [
+        "/architecture/input_modalities",
+        "/input_modalities",
+        "/modalities/input",
+        "/input",
+    ]
+    .iter()
+    .filter_map(|path| model.pointer(path).and_then(Value::as_array))
+    .flatten()
+    .any(|item| item == "image")
 }
 
 fn local_model_config(id: &str, model: &Value) -> (Value, Value) {
@@ -579,7 +651,12 @@ fn local_model_config(id: &str, model: &Value) -> (Value, Value) {
         .unwrap_or(context)
         .min(context / 3)
         .clamp(1, 16_384);
-    let config = json!({"id": id, "name": id, "contextWindow": context, "maxTokens": output});
+    let input = if local_model_accepts_images(model) {
+        vec!["text", "image"]
+    } else {
+        vec!["text"]
+    };
+    let config = json!({"id": id, "name": id, "contextWindow": context, "maxTokens": output, "input": input});
     let compaction = json!({
         "reserveTokens": (output + context / 6).min(context.saturating_sub(1)),
         "keepRecentTokens": (context / 6).min(6_000)
@@ -593,11 +670,31 @@ async fn setup(
     endpoint: &str,
     openai_key: Option<&str>,
     brief: &str,
+    needs_images: bool,
 ) -> Result<()> {
     let directory = root.join(&run.id);
     let pi = directory.join("pi");
     private_dir(&pi.join("extensions"))?;
     private_dir(&directory.join("mail"))?;
+    if run.blender_mcp {
+        blender::check_connection()?;
+        let executable = std::env::current_exe().map_err(err)?;
+        save(
+            &pi.join("mcp.json"),
+            &json!({
+                "autoEnableCodemode": false,
+                "mcpServers": {
+                    "blender": {
+                        "command": executable,
+                        "args": ["--blender-mcp"],
+                        "timeout": 100,
+                        "exposure": "direct",
+                        "description": "Read or edit the live local Blender scene."
+                    }
+                }
+            }),
+        )?;
+    }
     let mut local_models = Vec::new();
     if let Some(selections) = &run.selections {
         for choice in selections
@@ -620,6 +717,13 @@ async fn setup(
                 .iter()
                 .find(|model| model["id"] == id)
                 .ok_or_else(|| format!("The local endpoint does not list {id}."))?;
+            if let (Some(selections), Some(support)) = (&run.selections, &mut run.image_inputs) {
+                for (index, choice) in selections.iter().enumerate() {
+                    if choice.provider == Provider::Local && choice.model == id {
+                        support[index] = local_model_accepts_images(model);
+                    }
+                }
+            }
             let (config, compaction) = local_model_config(id, model);
             definitions.push(config);
             overrides.insert(format!("spiral/{id}"), compaction);
@@ -637,6 +741,9 @@ async fn setup(
                 "enabled": true, "modelOverrides": overrides
             }}),
         )?;
+    }
+    if needs_images && !run.image_inputs.is_some_and(|support| support[0]) {
+        return Err("The Orchestrator model does not accept images. Select a vision-capable model in Models. Strata needs its vision encoder enabled for image input.".into());
     }
     fs::write(
         pi.join("extensions/delegate.ts"),
@@ -800,6 +907,7 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         return Err("Choose a project directory.".into());
     }
     let endpoint = request.endpoint.trim().trim_end_matches('/');
+    let mut image_inputs = [false; 3];
     let openai_key = {
         let selections: Vec<&ModelChoice> = request
             .selections
@@ -822,6 +930,11 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
                     choice.model
                 ));
             }
+            for (index, choice) in request.selections.iter().enumerate() {
+                if choice.provider == Provider::Openai {
+                    image_inputs[index] = profile.image_models.contains(&choice.model);
+                }
+            }
             Some(profile.key.clone())
         }
     };
@@ -831,6 +944,8 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         model: None,
         selections: Some(request.selections),
         panes: Default::default(),
+        blender_mcp: request.blender_mcp,
+        image_inputs: Some(image_inputs),
     };
     let result = async {
         setup(
@@ -839,17 +954,10 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
             endpoint,
             openai_key.as_deref(),
             &request.brief,
+            !request.images.is_empty(),
         )
         .await?;
-        app.enqueue(
-            &run,
-            Mail {
-                sender: "user".into(),
-                recipient: "orchestrator".into(),
-                message: request.brief,
-                verified_assignment: None,
-            },
-        )?;
+        app.enqueue_user(&run, "orchestrator".into(), request.brief, request.images)?;
         save(&app.root.join("active.json"), &run)
     }
     .await;
@@ -880,10 +988,15 @@ async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
     } else {
         String::new()
     };
-    let completion = verified_completion(&app.root.join(&run.id).join("mail"))?;
+    let directory = app.root.join(&run.id);
+    let completion = verified_completion(&directory.join("mail"))?;
+    let images: Vec<attachments::Image> = fs::read(directory.join("last-images.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
     Ok(
         json!({"run": run, "agents": agents.as_ref().ok().and_then(|a| a["agents"].as_array()),
-        "terminal": terminal, "completion": completion,
+        "terminal": terminal, "completion": completion, "images": images,
         "error": agents.err().or(app.delivery_error.lock().await.clone())}),
     )
 }
@@ -906,18 +1019,21 @@ async fn completion_metrics(
 }
 
 #[tauri::command]
-async fn queue(app: tauri::State<'_, App>, recipient: String, message: String) -> Result<()> {
+async fn attachment_preview(app: tauri::State<'_, App>, id: Uuid) -> Result<String> {
+    let run = app.active()?.ok_or("There is no active run.")?;
+    attachments::preview(&app.root.join(run.id), id)
+}
+
+#[tauri::command]
+async fn queue(
+    app: tauri::State<'_, App>,
+    recipient: String,
+    message: String,
+    images: Option<Vec<attachments::Upload>>,
+) -> Result<()> {
     let _guard = app.gate.lock().await;
     let run = app.active()?.ok_or("Start a run first.")?;
-    app.enqueue(
-        &run,
-        Mail {
-            sender: "user".into(),
-            recipient,
-            message,
-            verified_assignment: None,
-        },
-    )
+    app.enqueue_user(&run, recipient, message, images.unwrap_or_default())
 }
 
 #[tauri::command]
@@ -974,6 +1090,13 @@ async fn attach(app: tauri::State<'_, App>) -> Result<()> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--blender-mcp")) {
+        if let Err(error) = blender::serve() {
+            eprintln!("Blender MCP bridge: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|handle| {
@@ -1033,6 +1156,7 @@ fn main() {
             audio::play_chime,
             snapshot,
             completion_metrics,
+            attachment_preview,
             queue,
             stop,
             attach
@@ -1071,6 +1195,7 @@ mod tests {
                     recipient: recipient.into(),
                     message: "test".into(),
                     verified_assignment: assignment.map(str::to_owned),
+                    images: Vec::new(),
                 },
             )
         };
@@ -1130,19 +1255,22 @@ mod tests {
                     model: "qwen/qwen4-35b-a3b".into(),
                 })),
                 panes: Default::default(),
+                blender_mcp: false,
+                image_inputs: Some([false; 3]),
             };
             let began = time::Instant::now();
             let result: Result<()> = async {
-                setup(&root, &mut run, "http://100.102.192.7:1234/v1", None, "Smoke test").await?;
+                setup(&root, &mut run, "http://100.102.192.7:1234/v1", None, "Smoke test", false).await?;
                 // A short fixture still needs a cut point for the manual compaction check.
                 let settings = root.join(&run.id).join("pi/settings.json");
                 let mut config: Value = serde_json::from_slice(&fs::read(&settings).map_err(err)?).map_err(err)?;
                 config["compaction"]["modelOverrides"]["spiral/qwen/qwen4-35b-a3b"]["keepRecentTokens"] = json!(50);
                 save(&settings, &config)?;
-                app.enqueue(&run, Mail {
+                app.enqueue(&run, &Mail {
                     sender: "user".into(), recipient: "orchestrator".into(),
                     message: "Smoke test. Call delegate with recipient builder and this assignment: create note.txt containing spiral, then call delegate with recipient tester and ask them to read the file and submit a passing report with report_verification. Only builder should write the file. Work stays inside this temporary directory.".into(),
                     verified_assignment: None,
+                    images: Vec::new(),
                 })?;
                 let deadline = time::Instant::now() + Duration::from_secs(110);
                 while time::Instant::now() < deadline {
