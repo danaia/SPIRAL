@@ -4,6 +4,11 @@ set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd -- "$project_dir"
 
+spiral_pi_bin="${XDG_DATA_HOME:-$HOME/.local/share}/spiral-runtime/node_modules/.bin"
+if [[ -x "$spiral_pi_bin/pi" ]]; then
+    export PATH="$spiral_pi_bin:$PATH"
+fi
+
 for dependency in pi herdr; do
     if ! command -v "$dependency" >/dev/null; then
         printf 'SPIRAL requires %s on PATH.\n' "$dependency" >&2

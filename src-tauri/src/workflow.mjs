@@ -6,7 +6,7 @@ const secrets = /-----BEGIN[ A-Z]*PRIVATE KEY-----[\s\S]*|\b(?:sk|pk|rk)-[a-z0-9
 const clean = (value, limit) => String(value ?? "").replace(secrets, "[hidden]").replace(/\s+/g, " ").trim().slice(0, limit);
 const text = content => typeof content === "string" ? content
   : (content ?? []).filter(item => item.type === "text").map(item => item.text).join("\n");
-const check = /(?:^|[;&|]\s*)(?:cargo (?:check|test|build)|npm (?:test|run (?:test|build|lint|check))|node --check|pytest|make (?:test|check)|go test|dotnet test)\b/;
+const check = /(?:^|[;&|\n])\s*(?:timeout\s+\S+\s+)?(?:cargo (?:fmt|check|test|build|clippy)|nvidia-smi|lspci|vulkaninfo|vkcube(?:-wayland|-xcb)?|spirv-val|npm (?:test|run (?:test|build|lint|check))|node --check|pytest|make (?:test|check)|go test|dotnet test)\b/;
 
 export default function workflow(pi) {
   const role = process.env.SPIRAL_ROLE;

@@ -3,6 +3,7 @@ mod audio;
 mod blender;
 mod memory;
 mod metrics;
+mod profiles;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,6 +35,8 @@ struct Run {
     blender_mcp: bool,
     #[serde(default)]
     image_inputs: Option<[bool; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    profiles: Vec<profiles::Profile>,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +49,8 @@ struct Request {
     blender_mcp: bool,
     #[serde(default)]
     images: Vec<attachments::Upload>,
+    #[serde(default)]
+    profile_ids: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -227,7 +232,7 @@ impl App {
                 continue;
             }
             if agent.is_none() {
-                if !start_role_if_available(run, index).await? {
+                if !start_role_if_available(&self.root, run, index).await? {
                     continue;
                 }
                 // Pi's integration can report readiness after Herdr detects the process.
@@ -249,7 +254,7 @@ impl App {
             {
                 // Herdr serializes launches. Warm the builder while the orchestrator
                 // processes the brief, then refresh role state before more delivery.
-                if let Err(error) = start_role_if_available(run, 1).await {
+                if let Err(error) = start_role_if_available(&self.root, run, 1).await {
                     eprintln!("Builder warm-up failed: {error}");
                 }
                 return Ok(true);
@@ -403,8 +408,28 @@ async fn output(mut command: Command, deadline: Duration) -> Result<String> {
     }
 }
 
+fn runtime_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|home| home.join(".local/share")));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dedicated_bin = data.map(|data| data.join("spiral-runtime/node_modules/.bin"));
+    let local_bin = home.map(|home| home.join(".local/bin"));
+    let paths = dedicated_bin
+        .into_iter()
+        .chain(std::env::split_paths(&path))
+        .chain(local_bin);
+    if let Ok(path) = std::env::join_paths(paths) {
+        command.env("PATH", path);
+    }
+    command
+}
+
 fn herdr_command() -> Command {
-    let mut command = Command::new("herdr");
+    let mut command = runtime_command("herdr");
     for key in [
         "HERDR_ENV",
         "HERDR_SOCKET_PATH",
@@ -432,7 +457,7 @@ async fn herdr_json(id: &str, args: &[&str]) -> Result<Value> {
     Ok(response.get("result").cloned().unwrap_or(response))
 }
 
-async fn start_role_if_available(run: &Run, index: usize) -> Result<bool> {
+async fn start_role_if_available(root: &Path, run: &Run, index: usize) -> Result<bool> {
     let pane = &run.panes[index];
     let result = herdr_json(&run.id, &["pane", "process-info", "--pane", pane]).await?;
     let process = &result["process_info"];
@@ -441,7 +466,7 @@ async fn start_role_if_available(run: &Run, index: usize) -> Result<bool> {
         return Ok(false);
     }
 
-    match start_role(run, index).await {
+    match start_role(root, run, index).await {
         Ok(()) => Ok(true),
         // The shell can become busy between the process check and Herdr's launch.
         // Leave the handoff queued so discovery can pick up the existing agent.
@@ -450,7 +475,7 @@ async fn start_role_if_available(run: &Run, index: usize) -> Result<bool> {
     }
 }
 
-async fn start_role(run: &Run, index: usize) -> Result<()> {
+async fn start_role(root: &Path, run: &Run, index: usize) -> Result<()> {
     let instruction = match index {
         0 => "Coordinate this software task. For a work request, your action is to call delegate once with recipient builder and a focused assignment including acceptance checks. Builder delegates verification to tester. Leave implementation and verification to those roles. On a tester report, summarize what passed or what remains.",
         1 => "Implement the assignment in this project. Preserve unrelated work. Run targeted checks. After edits and checks finish, call delegate by itself to hand tester a concise summary and exact check commands. Send real blockers to orchestrator.",
@@ -503,6 +528,29 @@ async fn start_role(run: &Run, index: usize) -> Result<()> {
     ];
     if index == 0 {
         args.extend(["--exclude-tools", "bash,edit,write"]);
+    }
+    if index == 2
+        && run
+            .profiles
+            .iter()
+            .any(|profile| profile.id == profiles::RUST_VULKAN)
+    {
+        args.extend(["--exclude-tools", "edit,write"]);
+    }
+    let prompt = profiles::prompt_path(&root.join(&run.id), ROLES[index]);
+    if !run.profiles.is_empty() {
+        if !prompt.is_file() {
+            return Err(format!(
+                "Run profile snapshot is missing: {}",
+                prompt.display()
+            ));
+        }
+        args.extend([
+            "--append-system-prompt",
+            prompt
+                .to_str()
+                .ok_or("Profile snapshot path must be valid UTF-8.")?,
+        ]);
     }
     herdr(&run.id, &args).await?;
     Ok(())
@@ -592,7 +640,7 @@ async fn connect_openai(app: tauri::State<'_, App>, api_key: String) -> Result<V
 
     let url = reqwest::Url::parse("https://api.openai.com/v1/models").map_err(err)?;
     let available = fetch_models(url, Some(key)).await?;
-    let mut pi = Command::new("pi");
+    let mut pi = runtime_command("pi");
     pi.args(["--no-extensions", "--no-mcp", "--list-models", "openai"])
         .env("OPENAI_API_KEY", key)
         .current_dir(&app.root);
@@ -914,6 +962,64 @@ async fn choose_work_folder(
 }
 
 #[tauri::command]
+fn list_profiles(app: tauri::State<'_, App>) -> Result<Vec<profiles::Profile>> {
+    profiles::list(&app.root)
+}
+
+#[tauri::command]
+async fn import_profiles(
+    app: tauri::State<'_, App>,
+    window: tauri::WebviewWindow,
+) -> Result<Vec<profiles::Profile>> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Import profile ZIPs")
+        .add_filter("SPIRAL profile", &["zip"])
+        .pick_files(move |paths| {
+            let _ = send.send(paths);
+        });
+    let Some(paths) = receive.await.map_err(err)? else {
+        return Ok(Vec::new());
+    };
+    let paths = paths
+        .into_iter()
+        .map(|path| path.into_path().map_err(err))
+        .collect::<Result<Vec<_>>>()?;
+    let _guard = app.gate.lock().await;
+    profiles::import(&app.root, paths)
+}
+
+const PROFILE_PACK_PROMPT: &str = include_str!("../../docs/profile-pack-prompt.md");
+
+#[tauri::command]
+fn profile_pack_prompt() -> &'static str {
+    PROFILE_PACK_PROMPT
+}
+
+#[tauri::command]
+async fn download_profile_pack_prompt(window: tauri::WebviewWindow) -> Result<bool> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Save profile pack prompt")
+        .set_file_name("spiral-profile-pack-prompt.md")
+        .add_filter("Markdown", &["md"])
+        .save_file(move |path| {
+            let _ = send.send(path);
+        });
+    let Some(path) = receive.await.map_err(err)? else {
+        return Ok(false);
+    };
+    fs::write(path.into_path().map_err(err)?, PROFILE_PACK_PROMPT).map_err(err)?;
+    Ok(true)
+}
+
+#[tauri::command]
 async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
     let _guard = app.gate.lock().await;
     if app.active()?.is_some() {
@@ -967,7 +1073,9 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         panes: Default::default(),
         blender_mcp: request.blender_mcp,
         image_inputs: Some(image_inputs),
+        profiles: Vec::new(),
     };
+    run.profiles = profiles::snapshot(&app.root, &app.root.join(&run.id), &request.profile_ids)?;
     let result = async {
         setup(
             &app.root,
@@ -1082,7 +1190,7 @@ async fn attach(app: tauri::State<'_, App>) -> Result<()> {
         .open(&log_path)
         .map_err(|error| format!("Could not open {}: {error}", log_path.display()))?;
     for candidate in ["kitty", "foot", "alacritty", "x-terminal-emulator"] {
-        let mut terminal = Command::new(candidate);
+        let mut terminal = runtime_command(candidate);
         terminal
             .args(["-e", "herdr", "--session", &run.id])
             .stderr(log.try_clone().map_err(err)?);
@@ -1173,6 +1281,10 @@ fn main() {
             connect_openai,
             openai_models,
             choose_work_folder,
+            list_profiles,
+            import_profiles,
+            profile_pack_prompt,
+            download_profile_pack_prompt,
             start,
             audio::play_chime,
             snapshot,
@@ -1296,6 +1408,7 @@ mod tests {
                 panes: Default::default(),
                 blender_mcp: false,
                 image_inputs: Some([false; 3]),
+                profiles: Vec::new(),
             };
             let began = time::Instant::now();
             let result: Result<()> = async {

@@ -30,6 +30,21 @@
           <button id="choose-folder" type="button" aria-label="Choose work folder">Choose…</button>
         </div>
       </div>
+      <fieldset class="profile-field">
+        <legend>Run profiles</legend>
+        <details id="profile-dropdown">
+          <summary class="select-control" id="profile-summary"><span id="profile-summary-label">Select profiles</span></summary>
+          <div class="profile-menu">
+            <input id="filter-profiles" type="search" placeholder="Search profiles" aria-label="Search profiles" autocomplete="off">
+            <div id="run-profiles"></div>
+            <div id="profile-empty" hidden></div>
+          </div>
+        </details>
+        <div class="actions">
+          <button id="import-profiles" type="button">Import ZIPs…</button>
+          <button id="open-pack-prompt" type="button" aria-haspopup="dialog">Pack prompt</button>
+        </div>
+      </fieldset>
       <label class="run-option">
         <input id="blender-mcp" type="checkbox">
         Work in live Blender
@@ -79,6 +94,15 @@
       </div>
     </section>
   </main>
+  <dialog id="pack-prompt-dialog" aria-labelledby="pack-prompt-title">
+    <h2 id="pack-prompt-title">Profile pack prompt</h2>
+    <textarea id="pack-prompt-text" aria-label="Profile pack generation prompt" readonly spellcheck="false"></textarea>
+    <div id="pack-prompt-status" class="provider-status" role="status"></div>
+    <form method="dialog" class="actions model-footer">
+      <button type="submit">Close</button>
+      <button id="download-pack-prompt" type="button" class="primary">Download Markdown…</button>
+    </form>
+  </dialog>
   <dialog id="model-dialog" aria-labelledby="model-title">
     <form id="model-form">
       <h2 id="model-title">Models</h2>

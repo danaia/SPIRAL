@@ -28,6 +28,39 @@ button, input, select {
   margin: 0;
   padding: 0;
 }
+.profile-field { display: grid; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.profile-field legend { margin-bottom: var(--space-2); padding: 0; font-size: 15px; font-weight: 500; }
+#profile-dropdown { position: relative; }
+#profile-summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--space-8) 0 var(--space-4);
+  border: var(--stroke-hair) solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  list-style: none;
+}
+#profile-summary::-webkit-details-marker { display: none; }
+#profile-summary:hover { background: var(--surface-hover); }
+#profile-summary-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-menu {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  top: calc(100% + var(--space-1));
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--stroke-hair) solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+#filter-profiles { min-height: 36px; }
+#run-profiles { max-height: min(12rem, 30vh); overflow: auto; }
+#run-profiles label { min-height: 32px; font-size: 13px; overflow-wrap: anywhere; }
+#run-profiles input { flex: none; }
+#profile-empty { color: var(--ink-muted); font-size: 13px; }
 .attachment-button { justify-self: start; min-height: 36px; font-size: 13px; }
 .attachment-label { color: var(--ink-muted); font-size: 13px; }
 #attachment-list { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-1) 0 0; padding: 0; list-style: none; }
@@ -230,6 +263,8 @@ dialog {
   color: var(--ink);
 }
 dialog::backdrop { background: var(--scrim); }
+#pack-prompt-text { display: block; height: min(47vh, 360px); margin: var(--space-4) 0 var(--space-2); resize: none; }
+#pack-prompt-status { min-height: 1.5em; }
 #model-form { display: grid; gap: var(--space-4); }
 #model-form fieldset {
   min-width: 0;
