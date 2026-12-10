@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="style.css">
   <script src="terminal.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="attachments.js" defer></script>
 </head>
 <body>
   <header class="top">
@@ -29,9 +30,19 @@
           <button id="choose-folder" type="button" aria-label="Choose work folder">Choose…</button>
         </div>
       </div>
+      <label class="run-option">
+        <input id="blender-mcp" type="checkbox">
+        Blender MCP
+      </label>
       <div class="prompt-field">
         <label for="prompt" id="prompt-label">Task</label>
         <textarea id="prompt" placeholder="Describe the task for the agents…" required maxlength="12000"></textarea>
+        <div id="attachment-strip" class="attachment-strip" hidden>
+          <span id="attachment-label" class="attachment-label"></span>
+          <ul id="attachment-list" aria-labelledby="attachment-label"></ul>
+        </div>
+        <button id="attach-images" class="attachment-button" type="button">Attach images…</button>
+        <input id="image-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
       </div>
       <button class="primary" id="submit-prompt" type="submit">Start run</button>
     </form>
