@@ -20,7 +20,7 @@ static SECRETS: LazyLock<Regex> = LazyLock::new(|| {
     )).expect("valid secret redaction pattern")
 });
 
-fn clean(text: &str, limit: usize) -> String {
+pub(super) fn clean(text: &str, limit: usize) -> String {
     SECRETS
         .replace_all(text, "[hidden]")
         .split_whitespace()
@@ -33,7 +33,7 @@ fn clean(text: &str, limit: usize) -> String {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Work {
-    project: PathBuf,
+    pub(super) project: PathBuf,
     brief: String,
     #[serde(default)]
     recall: String,
@@ -134,7 +134,11 @@ fn recall_run(run: &Path, project: &Path) -> Option<String> {
         .map(|(path, item)| {
             let status = if path.file_stem().and_then(|name| name.to_str()) == completion.as_deref()
             {
-                "Verified"
+                match super::knowledge::feedback(run, completion.as_deref().unwrap_or_default()) {
+                    Some(false) => "User rejected the verified result",
+                    Some(true) => "User confirmed the verified result",
+                    None => "Verified",
+                }
             } else {
                 "Tester report (unverified)"
             };

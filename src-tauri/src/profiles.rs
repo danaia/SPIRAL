@@ -10,7 +10,25 @@ use uuid::Uuid;
 use zip::ZipArchive;
 
 pub const RUST_VULKAN: &str = "rust-vulkan";
-const ENGINE_PACK: &[u8] = include_bytes!("../../docs/SPIRAL-Qwen-Rust-Engine-Pack.zip");
+pub const GENERAL_PROGRAMMING: &str = "general-programming";
+const VUE_FLASK: &str = "vue3-pinia-flask-bun";
+const BUILT_INS: [(&str, &str, Option<&[u8]>); 3] = [
+    (GENERAL_PROGRAMMING, "General Programming", None),
+    (
+        RUST_VULKAN,
+        "Rust Vulkan 3D engine",
+        Some(include_bytes!(
+            "../../docs/SPIRAL-Qwen-Rust-Engine-Pack.zip"
+        )),
+    ),
+    (
+        VUE_FLASK,
+        "Vue 3 / Pinia / Flask / Bun",
+        Some(include_bytes!(
+            "../../docs/SPIRAL-Qwen-Vue3-Pinia-Flask-Bun-Pack.zip"
+        )),
+    ),
+];
 const MAX_ARCHIVE: u64 = 2 * 1024 * 1024;
 const MAX_FILE: u64 = 16 * 1024;
 const MAX_PROFILE: usize = 128 * 1024;
@@ -39,10 +57,10 @@ struct Pack {
     files: BTreeMap<String, String>,
 }
 
-fn engine_profile() -> Profile {
+fn builtin_profile(id: &str, name: &str) -> Profile {
     Profile {
-        id: RUST_VULKAN.into(),
-        name: "Rust Vulkan 3D engine".into(),
+        id: id.into(),
+        name: name.into(),
     }
 }
 
@@ -113,7 +131,9 @@ fn library(root: &Path) -> Result<Vec<Pack>> {
 }
 
 pub fn list(root: &Path) -> Result<Vec<Profile>> {
-    Ok(std::iter::once(engine_profile())
+    Ok(BUILT_INS
+        .into_iter()
+        .map(|(id, name, _)| builtin_profile(id, name))
         .chain(library(root)?.into_iter().map(|pack| pack.profile))
         .collect())
 }
@@ -168,8 +188,17 @@ pub fn snapshot(root: &Path, directory: &Path, ids: &[String]) -> Result<Vec<Pro
         return Ok(Vec::new());
     }
     let mut available = library(root)?;
-    if ids.iter().any(|id| id == RUST_VULKAN) {
-        available.push(read_pack(ENGINE_PACK, engine_profile())?);
+    for (id, name, archive) in BUILT_INS {
+        if ids.iter().any(|selected| selected == id) {
+            let profile = builtin_profile(id, name);
+            available.push(match archive {
+                Some(bytes) => read_pack(bytes, profile)?,
+                None => Pack {
+                    profile,
+                    files: BTreeMap::new(),
+                },
+            });
+        }
     }
     let mut selected = Vec::new();
     for id in ids {
@@ -180,11 +209,14 @@ pub fn snapshot(root: &Path, directory: &Path, ids: &[String]) -> Result<Vec<Pro
         selected.push(available.remove(index));
     }
 
+    if selected.iter().all(|pack| pack.files.is_empty()) {
+        return Ok(selected.into_iter().map(|pack| pack.profile).collect());
+    }
     let snapshots = directory.join("profiles");
     let mut prompts = ROLES.map(|_| {
         String::from("Selected SPIRAL profiles add project guidance. Follow the native role and tool rules.\n")
     });
-    for pack in &selected {
+    for pack in selected.iter().filter(|pack| !pack.files.is_empty()) {
         let location = snapshots.join(&pack.profile.id);
         for (index, prompt) in prompts.iter_mut().enumerate() {
             prompt.push_str(&format!(
@@ -235,6 +267,41 @@ mod tests {
     }
 
     #[test]
+    fn built_in_flask_guidance_and_general_programming() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("spiral-profiles-{}", Uuid::new_v4()));
+        private_dir(&root)?;
+        let result = (|| {
+            let catalog = list(&root)?;
+            assert!(catalog.iter().any(|profile| profile.id == VUE_FLASK));
+            let general_run = root.join("general-run");
+            let general = snapshot(&root, &general_run, &[GENERAL_PROGRAMMING.into()])?;
+            assert_eq!(general[0].name, "General Programming");
+            assert!(!general_run.exists());
+
+            let flask_run = root.join("flask-run");
+            let selected = snapshot(
+                &root,
+                &flask_run,
+                &[GENERAL_PROGRAMMING.into(), VUE_FLASK.into()],
+            )?;
+            assert_eq!(selected.len(), 2);
+            let prompt = fs::read_to_string(prompt_path(&flask_run, "builder")).map_err(err)?;
+            assert!(prompt.contains("Vue 3 + Pinia + Flask API execution contract"));
+            assert!(prompt.contains("## .spiral/roles/builder.md"));
+            assert!(!prompt.contains("## .spiral/roles/tester.md"));
+            assert!(!prompt.contains("General Programming"));
+            assert!(flask_run
+                .join("profiles")
+                .join(VUE_FLASK)
+                .join(".spiral/skills/flask-blueprints/SKILL.md")
+                .is_file());
+            Ok(())
+        })();
+        fs::remove_dir_all(root).map_err(err)?;
+        result
+    }
+
+    #[test]
     fn imported_profiles_compose_with_the_engine_and_freeze_per_role() -> Result<()> {
         let root = std::env::temp_dir().join(format!("spiral-profiles-{}", Uuid::new_v4()));
         let first = root.join("first.zip");
@@ -265,7 +332,7 @@ mod tests {
                 imported[0].id.clone(),
                 imported[1].id.clone(),
             ];
-            assert_eq!(list(&root)?.len(), 3);
+            assert_eq!(list(&root)?.len(), BUILT_INS.len() + imported.len());
             assert_eq!(snapshot(&root, &run, &ids)?.len(), 3);
             let tester = fs::read_to_string(prompt_path(&run, "tester")).map_err(err)?;
             let builder = fs::read_to_string(prompt_path(&run, "builder")).map_err(err)?;
@@ -308,7 +375,7 @@ mod tests {
             archive(&[("AGENTS.md", &oversized)]),
             archive(&[("docs/AGENTS.md", "missing root contract")]),
         ] {
-            assert!(read_pack(&bytes, engine_profile()).is_err());
+            assert!(read_pack(&bytes, builtin_profile("test", "Test")).is_err());
         }
     }
 }

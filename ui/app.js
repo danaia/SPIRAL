@@ -165,6 +165,7 @@ function chime(event) {
 
 function showCompletion(completion) {
   get("run-complete").hidden = !completion;
+  get("outcome-feedback").hidden = !completion;
   if (completionSeen && completion && completion !== lastCompletion) {
     chime("complete");
   }
@@ -174,6 +175,13 @@ function showCompletion(completion) {
   visibleCompletion = completion;
   get("completion-metrics").hidden = true;
   if (completion) void showMetrics(completion);
+}
+
+for (const [id, accepted] of [["accept-outcome", true], ["reject-outcome", false]]) {
+  get(id).addEventListener("click", () => action(async () => {
+    await invoke("rate_outcome", { completion: visibleCompletion, accepted });
+    notice("Outcome feedback saved for future prompts in this project.");
+  }));
 }
 
 async function showMetrics(completion) {
@@ -357,6 +365,10 @@ async function refresh() {
     if (selected !== role) return;
     void restoreSentImages(snapshot?.images);
     showCompletion(snapshot?.completion);
+    for (const [id, accepted] of [["accept-outcome", true], ["reject-outcome", false]]) {
+      get(id).setAttribute("aria-pressed", String(snapshot?.feedback === accepted));
+      get(id).disabled = snapshot?.feedback === accepted;
+    }
     if (displayedRun !== snapshot?.run.id) {
       displayedRun = snapshot?.run.id;
       for (const position of terminalPositions) Object.assign(position, { top: 0, follow: true });

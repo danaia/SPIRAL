@@ -36,6 +36,8 @@ New runs use the local model's advertised context limit and compact before filli
 
 ## Run profiles
 
+**General Programming** uses SPIRAL’s standard workflow without profile-specific instructions, roles, or skills. **Vue 3 / Pinia / Flask / Bun** includes role guidance and skills for Vue clients and Flask APIs. [Vue 3 / Pinia / Flask / Bun pack](docs/SPIRAL-Qwen-Vue3-Pinia-Flask-Bun-Pack.zip)
+
 Use the searchable **Run profiles** dropdown in Run setup to select any combination of profiles. **Import ZIPs…** accepts multiple trusted ZIPs at once and selects them for the next run. SPIRAL remembers the library and your selection. Leave all profiles unchecked for a general run. Open **Pack prompt** to view or download the Markdown prompt for asking an AI agent to generate a compatible ZIP. [Profile pack prompt](docs/profile-pack-prompt.md)
 
 A ZIP needs a nonempty UTF-8 `AGENTS.md` at its root. It can also include `.spiral/HANDOFF.md`, `.spiral/MVP-ACCEPTANCE.md`, `.spiral/SKILLS.md`, `.spiral/roles/{orchestrator,builder,tester}.md`, and `.spiral/skills/<name>/SKILL.md`. Reimport a ZIP with the same filename to update that saved profile. SPIRAL saves a private copy of the selected documents with each new run. Pi gets the shared guidance and its own role file at startup and reads individual skill files as needed. Importing a profile leaves the work folder untouched. Selected instructions are sent to the models assigned to the run.
@@ -45,3 +47,9 @@ A ZIP needs a nonempty UTF-8 `AGENTS.md` at its root. It can also include `.spir
 For Blender work, start the Blender Lab add-on on `127.0.0.1:9876` and enable **Work in live Blender** before starting a run. The builder can inspect and edit the live scene. The tester receives the scene inspection tool. Use the task brief to specify any file you want the builder to save.
 
 Attach up to four PNG, JPEG, or WebP images per prompt using **Attach images…** or by pasting them into the task field. Images are sent as visual references to the selected role’s vision-capable model and can follow the assignment to later vision-enabled roles. SPIRAL keeps submitted attachments with the run. Strata must have its vision projector enabled and advertise image input in the model catalog.
+
+## Outcome learning
+
+SPIRAL builds a local knowledge graph for each work folder from delivered handoffs. Task concepts link to builder approaches and tester outcomes. A linked verification adds positive reward, and a tester request for repair adds negative reward. After verification, choose **Worked** or **Didn’t work** to rate the result. Your rating replaces the automatic reward with a stronger signal. You can change it while that completion is current.
+
+For each new brief or follow-up, SPIRAL ranks related approaches using term overlap and accumulated signed rewards. The receiving role sees up to one successful example and one failure with their reported evidence. The graph uses existing run history and saved feedback, so earlier runs with project metadata participate automatically. Learning happens locally. Retrieved excerpts accompany the prompt to its selected model.
