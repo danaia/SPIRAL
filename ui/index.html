@@ -34,7 +34,15 @@
     </form>
     <section class="card workspace" aria-labelledby="workspace-title">
       <header class="workspace-header">
-        <h1 id="workspace-title">Run workspace</h1>
+        <div class="workspace-heading">
+          <h1 id="workspace-title">Run workspace</h1>
+          <div class="run-status" role="status" aria-live="polite">
+            <span id="run-complete" class="completion-badge" hidden>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5L19 8"/></svg>
+              Complete
+            </span>
+          </div>
+        </div>
         <div class="actions">
           <button id="stop" disabled>Stop run</button>
           <button id="attach" disabled>Open Herdr</button>

@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { randomUUID } from "node:crypto";
-import { renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const routes = {
@@ -8,6 +8,13 @@ const routes = {
   builder: ["tester", "orchestrator"],
   tester: ["builder", "orchestrator"],
 };
+
+function queue(folder, mail) {
+  const path = join(folder, `${Date.now()}-${randomUUID()}`);
+  writeFileSync(path + ".tmp", JSON.stringify(mail), { mode: 0o600 });
+  renameSync(path + ".tmp", path + ".json");
+  return { content: [{ type: "text", text: "Handoff queued." }], details: {}, terminate: true };
+}
 
 export default function register(pi) {
   const sender = process.env.SPIRAL_ROLE;
@@ -24,10 +31,20 @@ export default function register(pi) {
       message: Type.String({ minLength: 1, maxLength: 12000 }),
     }),
     async execute(_id, { recipient, message }) {
-      const path = join(folder, `${Date.now()}-${randomUUID()}`);
-      writeFileSync(path + ".tmp", JSON.stringify({ sender, recipient, message }), { mode: 0o600 });
-      renameSync(path + ".tmp", path + ".json");
-      return { content: [{ type: "text", text: "Handoff queued." }], details: {}, terminate: true };
+      return queue(folder, { sender, recipient, message });
     },
   });
+
+  if (sender === "tester") {
+    pi.registerTool({
+      name: "report_verification",
+      label: "Report verification",
+      description: "Mark the builder's assignment verified after all requested checks pass. Include the checks and their results. Call this alone to end your turn.",
+      parameters: Type.Object({ message: Type.String({ minLength: 1, maxLength: 12000 }) }),
+      async execute(_id, { message }) {
+        const verified_assignment = JSON.parse(readFileSync(join(folder, "verification-assignment.json"), "utf8"));
+        return queue(folder, { sender, recipient: "orchestrator", message, verified_assignment });
+      },
+    });
+  }
 }

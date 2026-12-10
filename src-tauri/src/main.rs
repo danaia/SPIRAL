@@ -57,6 +57,8 @@ struct Mail {
     sender: String,
     recipient: String,
     message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verified_assignment: Option<String>,
 }
 
 struct App {
@@ -124,7 +126,10 @@ impl App {
             .map_err(|error| format!("Could not open handoff queue for {}: {error}", run.id))?
         {
             let path = entry.map_err(err)?.path();
-            if path.extension().and_then(|value| value.to_str()) == Some("json") {
+            if path.extension().and_then(|value| value.to_str()) == Some("json")
+                && path.file_stem().and_then(|stem| stem.to_str())
+                    != Some("verification-assignment")
+            {
                 paths.push(path);
             }
         }
@@ -193,6 +198,56 @@ impl App {
     }
 }
 
+fn verified_completion(queue: &Path) -> Result<Option<String>> {
+    let mut messages = fs::read_dir(queue)
+        .map_err(err)?
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(err)?;
+    messages.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.file_name()));
+    let mut report = None;
+    for entry in messages {
+        let path = entry.path();
+        let Some(status @ ("json" | "submitting" | "sent" | "failed")) =
+            path.extension().and_then(|ext| ext.to_str())
+        else {
+            continue;
+        };
+        let id = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default();
+        // The assignment marker is not a mail record.
+        if id == "verification-assignment" {
+            continue;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(err(error)),
+        };
+        let mail: Mail = serde_json::from_slice(&bytes).map_err(err)?;
+        match (mail.sender.as_str(), mail.recipient.as_str()) {
+            ("tester", "orchestrator") if report.is_none() => {
+                let Some(assignment) = mail.verified_assignment.filter(|_| status == "sent") else {
+                    return Ok(None);
+                };
+                report = Some((id.to_owned(), assignment));
+            }
+            ("builder", "tester") => {
+                return Ok(report
+                    .filter(|(_, assignment)| status == "sent" && assignment == id)
+                    .map(|(id, _)| id));
+            }
+            ("user", _)
+            | ("orchestrator", "builder")
+            | ("tester", "builder")
+            | ("builder", "orchestrator") => return Ok(None),
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
 fn ready_for_prompt(agent: &Value) -> bool {
     agent["interactive_ready"].as_bool() != Some(false)
         && matches!(
@@ -232,6 +287,13 @@ async fn submit(run: &Run, index: usize, path: &Path, mail: &Mail) -> Result<boo
                 "Could not claim handoff to {}: {error}",
                 mail.recipient
             ))
+        }
+    }
+    if mail.sender == "builder" && mail.recipient == "tester" {
+        let marker = path.with_file_name("verification-assignment.json");
+        if let Err(error) = save(&marker, &id) {
+            fs::rename(&submitting, path).map_err(err)?;
+            return Err(format!("Could not record the tester assignment: {error}"));
         }
     }
     let result = herdr(&run.id, &["agent", "prompt", &run.panes[index], &prompt]).await;
@@ -313,7 +375,7 @@ async fn start_role(run: &Run, index: usize) -> Result<()> {
     let instruction = match index {
         0 => "Coordinate this software task. For a work request, your action is to call delegate once with recipient builder and a focused assignment including acceptance checks. Builder delegates verification to tester. Leave implementation and verification to those roles. On a tester report, summarize what passed or what remains.",
         1 => "Implement the assignment in this project. Preserve unrelated work. Run targeted checks. After edits and checks finish, call delegate by itself to hand tester a concise summary and exact check commands. Send real blockers to orchestrator.",
-        _ => "Independently run the requested project checks. Do not edit files. After the checks, you must call the delegate tool by itself before ending your turn. Send actionable failures to builder or send the successful check results to orchestrator. A plain text reply does not deliver your report.",
+        _ => "Independently run the requested project checks. Do not edit files. After all checks pass, call report_verification by itself with the checks and results. If a check fails, use delegate to send the actionable failure to builder. If checks cannot run, use delegate to tell orchestrator what is blocked. A plain text reply does not deliver your report.",
     };
     let model = if let Some(selections) = &run.selections {
         let choice = &selections[index];
@@ -699,6 +761,7 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
                 sender: "user".into(),
                 recipient: "orchestrator".into(),
                 message: request.brief,
+                verified_assignment: None,
             },
         )?;
         save(&app.root.join("active.json"), &run)
@@ -731,9 +794,11 @@ async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
     } else {
         String::new()
     };
+    let completion = verified_completion(&app.root.join(&run.id).join("mail"))?;
     Ok(
         json!({"run": run, "agents": agents.as_ref().ok().and_then(|a| a["agents"].as_array()),
-        "terminal": terminal, "error": agents.err().or(app.delivery_error.lock().await.clone())}),
+        "terminal": terminal, "completion": completion,
+        "error": agents.err().or(app.delivery_error.lock().await.clone())}),
     )
 }
 
@@ -747,6 +812,7 @@ async fn queue(app: tauri::State<'_, App>, recipient: String, message: String) -
             sender: "user".into(),
             recipient,
             message,
+            verified_assignment: None,
         },
     )
 }
@@ -867,6 +933,40 @@ mod tests {
     }
 
     #[test]
+    fn completion_requires_a_delivered_report_for_the_latest_assignment() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("spiral-gate-test-{}", Uuid::new_v4()));
+        private_dir(&root)?;
+        let record = |name: &str, sender: &str, recipient: &str, assignment: Option<&str>| {
+            save(
+                &root.join(name),
+                &Mail {
+                    sender: sender.into(),
+                    recipient: recipient.into(),
+                    message: "test".into(),
+                    verified_assignment: assignment.map(str::to_owned),
+                },
+            )
+        };
+        let result = (|| {
+            record("100.sent", "builder", "tester", None)?;
+            record("200.json", "tester", "orchestrator", Some("100"))?;
+            assert_eq!(verified_completion(&root)?, None);
+            fs::rename(root.join("200.json"), root.join("200.sent")).map_err(err)?;
+            assert_eq!(verified_completion(&root)?.as_deref(), Some("200"));
+            record("300.json", "user", "orchestrator", None)?;
+            assert_eq!(verified_completion(&root)?, None);
+            record("400.sent", "builder", "tester", None)?;
+            record("500.sent", "tester", "orchestrator", Some("100"))?;
+            assert_eq!(verified_completion(&root)?, None);
+            record("600.sent", "tester", "orchestrator", Some("400"))?;
+            assert_eq!(verified_completion(&root)?.as_deref(), Some("600"));
+            Ok(())
+        })();
+        fs::remove_dir_all(&root).map_err(err)?;
+        result
+    }
+
+    #[test]
     #[ignore = "requires Pi, Herdr and access to the configured LM Studio server"]
     fn live_delegation() {
         tauri::async_runtime::block_on(async {
@@ -894,19 +994,15 @@ mod tests {
                 setup(&root, &mut run, "http://100.102.192.7:1234/v1", None).await?;
                 app.enqueue(&run, Mail {
                     sender: "user".into(), recipient: "orchestrator".into(),
-                    message: "Smoke test. Call delegate with recipient builder and this assignment: create note.txt containing spiral, then call delegate with recipient tester and ask them to read the file and send the result to orchestrator. Only builder should write the file. Work stays inside this temporary directory.".into(),
+                    message: "Smoke test. Call delegate with recipient builder and this assignment: create note.txt containing spiral, then call delegate with recipient tester and ask them to read the file and submit a passing report with report_verification. Only builder should write the file. Work stays inside this temporary directory.".into(),
+                    verified_assignment: None,
                 })?;
                 let deadline = time::Instant::now() + Duration::from_secs(110);
                 while time::Instant::now() < deadline {
                     app.dispatch(&run).await?;
                     if fs::read_to_string(run.folder.join("note.txt")).is_ok_and(|text| text.trim() == "spiral") {
                         let mail = root.join(&run.id).join("mail");
-                        let tester_report = fs::read_dir(mail).map_err(err)?
-                            .filter_map(std::result::Result::ok)
-                            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "sent"))
-                            .filter_map(|entry| serde_json::from_slice::<Mail>(&fs::read(entry.path()).ok()?).ok())
-                            .any(|message| message.sender == "tester" && message.recipient == "orchestrator");
-                        if tester_report {
+                        if verified_completion(&mail)?.is_some() {
                             eprintln!("Orchestrator, builder and tester handoffs completed in {:.2?}", began.elapsed());
                             return Ok(());
                         }
