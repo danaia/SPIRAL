@@ -516,12 +516,24 @@ fn field(value: &Value, key: &str) -> Result<String> {
 }
 
 #[tauri::command]
-async fn models(endpoint: String) -> Result<Vec<String>> {
+async fn models(endpoint: String) -> Result<Vec<LocalModel>> {
     Ok(local_catalog(&endpoint)
         .await?
         .iter()
-        .filter_map(|model| model["id"].as_str().map(str::to_owned))
+        .filter_map(|model| {
+            Some(LocalModel {
+                id: model["id"].as_str()?.to_owned(),
+                context_window: advertised_context_window(model),
+            })
+        })
         .collect())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalModel {
+    id: String,
+    context_window: Option<u64>,
 }
 
 async fn local_catalog(endpoint: &str) -> Result<Vec<Value>> {
@@ -637,8 +649,8 @@ fn local_model_accepts_images(model: &Value) -> bool {
     .any(|item| item == "image")
 }
 
-fn local_model_config(id: &str, model: &Value) -> (Value, Value) {
-    let context = [
+fn advertised_context_window(model: &Value) -> Option<u64> {
+    [
         "/context_length",
         "/max_model_len",
         "/max_context_length",
@@ -649,7 +661,10 @@ fn local_model_config(id: &str, model: &Value) -> (Value, Value) {
     .filter_map(|path| model.pointer(path).and_then(Value::as_u64))
     .filter(|tokens| *tokens > 0)
     .min()
-    .unwrap_or(32_768);
+}
+
+fn local_model_config(id: &str, model: &Value) -> (Value, Value) {
+    let context = advertised_context_window(model).unwrap_or(32_768);
     let output = model
         .pointer("/limit/output")
         .and_then(Value::as_u64)
@@ -1237,6 +1252,24 @@ mod tests {
         assert_eq!(definition["maxTokens"], 10_922);
         assert_eq!(compaction["reserveTokens"], 16_383);
         assert_eq!(compaction["keepRecentTokens"], 5461);
+    }
+
+    #[test]
+    fn uses_stratas_65536_token_context() {
+        let model = json!({
+            "context_length": 65_536,
+            "max_model_len": 65_536,
+            "max_context_length": 65_536,
+            "limit": {"context": 65_536, "output": 65_528},
+            "meta": {"n_ctx": 65_536}
+        });
+        let (definition, compaction) = local_model_config("qwen/qwen4-35b-a3b", &model);
+
+        assert_eq!(advertised_context_window(&model), Some(65_536));
+        assert_eq!(definition["contextWindow"], 65_536);
+        assert_eq!(definition["maxTokens"], 16_384);
+        assert_eq!(compaction["reserveTokens"], 27_306);
+        assert_eq!(compaction["keepRecentTokens"], 6_000);
     }
 
     #[test]

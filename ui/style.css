@@ -247,6 +247,7 @@ dialog::backdrop { background: var(--scrim); }
 #role-models { display: grid; gap: var(--space-2); }
 .role-model { display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 2fr); gap: var(--space-2); }
 .role-model select { width: 100%; text-overflow: ellipsis; }
+.model-context { color: var(--ink-muted); }
 .model-footer { justify-content: flex-end; }
 @media (max-width: 480px) {
   dialog { padding: var(--space-4); border-radius: var(--radius-lg); }
