@@ -29,8 +29,11 @@
           <button id="choose-folder" type="button" aria-label="Choose work folder">Choose…</button>
         </div>
       </div>
-      <label>Task<textarea id="brief" placeholder="Describe the task for the agents…" required maxlength="12000"></textarea></label>
-      <button class="primary" id="start" type="submit">Start run</button>
+      <div class="prompt-field">
+        <label for="prompt" id="prompt-label">Task</label>
+        <textarea id="prompt" placeholder="Describe the task for the agents…" required maxlength="12000"></textarea>
+      </div>
+      <button class="primary" id="submit-prompt" type="submit">Start run</button>
     </form>
     <section class="card workspace" aria-labelledby="workspace-title">
       <header class="workspace-header">
@@ -57,16 +60,12 @@
         <button data-role="1" aria-pressed="false">Builder</button>
         <button data-role="2" aria-pressed="false">Tester</button>
       </div>
+      <div id="notice" role="status" aria-live="polite"></div>
       <div class="terminal">
         <div class="terminal-bar"><span id="role-status">No active run</span><span id="project"></span></div>
         <div class="empty" id="empty">Start a run to see agent output</div>
         <pre id="output" tabindex="0" aria-label="Agent terminal output" hidden></pre>
       </div>
-      <form class="message" id="message">
-        <input id="followup" aria-label="Follow-up message" placeholder="Follow-up message" maxlength="12000" disabled required>
-        <button id="send" class="primary" type="submit" disabled>Queue message</button>
-      </form>
-      <div id="notice" role="status" aria-live="polite"></div>
     </section>
   </main>
   <dialog id="model-dialog" aria-labelledby="model-title">

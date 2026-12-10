@@ -25,6 +25,7 @@ let role = 0;
 let active = false;
 let busy = false;
 let refreshing = false;
+let actionVersion = 0;
 let lastError;
 const terminalPositions = roles.map(() => ({ top: 0, follow: true }));
 let renderedTerminal;
@@ -79,11 +80,12 @@ function notice(message, error = false) {
 }
 
 function controls() {
-  for (const id of ["folder", "choose-folder", "brief", "start"]) get(id).disabled = busy || active;
-  get("open-models").disabled = busy;
-  for (const id of ["stop", "attach", "followup", "send"]) get(id).disabled = busy || !active;
-  get("start").classList.toggle("primary", !active);
-  get("send").classList.toggle("primary", active);
+  for (const id of ["folder", "choose-folder"]) get(id).disabled = busy || active;
+  for (const id of ["open-models", "prompt", "submit-prompt"]) get(id).disabled = busy;
+  for (const id of ["stop", "attach"]) get(id).disabled = busy || !active;
+  get("prompt-label").textContent = active ? `Message to ${tabs[role].textContent}` : "Task";
+  get("prompt").placeholder = active ? "Write a follow-up…" : "Describe the task for the agents…";
+  get("submit-prompt").textContent = active ? "Queue message" : "Start run";
 }
 
 const defaults = {
@@ -201,8 +203,10 @@ async function refresh() {
   if (refreshing || busy || !window.__TAURI__) return;
   refreshing = true;
   const selected = role;
+  const requestedVersion = actionVersion;
   try {
     const snapshot = await invoke("snapshot", { role: selected });
+    if (requestedVersion !== actionVersion) return;
     active = Boolean(snapshot);
     controls();
     if (selected !== role) return;
@@ -234,13 +238,15 @@ async function refresh() {
     }
     lastError = snapshot?.error;
   } catch (error) {
-    notice(String(error), true);
+    if (requestedVersion === actionVersion) notice(String(error), true);
   } finally {
     refreshing = false;
   }
 }
 
 async function action(callback) {
+  if (busy) return;
+  actionVersion++;
   busy = true;
   controls();
   try {
@@ -265,6 +271,7 @@ get("output").addEventListener("scroll", event => {
 
 tabs.forEach((tab, index) => tab.addEventListener("click", () => {
   role = index;
+  controls();
   for (const [i, button] of tabs.entries()) button.setAttribute("aria-pressed", String(i === index));
   if (renderedTerminal?.role !== role) {
     renderedTerminal = undefined;
@@ -283,30 +290,39 @@ get("choose-folder").addEventListener("click", () => action(async () => {
 
 get("setup").addEventListener("submit", event => {
   event.preventDefault();
+  const prompt = get("prompt");
+  const message = prompt.value.trim();
+  if (!message) {
+    notice("Enter a message.", true);
+    prompt.focus();
+    return;
+  }
+
   action(async () => {
-    notice("Starting Herdr…");
-    const request = { ...config, folder: get("folder").value, brief: get("brief").value };
-    await invoke("start", { request });
+    if (active) {
+      const recipient = roles[role];
+      const roleName = tabs[role].textContent;
+      await invoke("queue", { recipient, message });
+      notice(`Message queued for ${roleName}.`);
+    } else {
+      notice("Starting Herdr…");
+      const request = { ...config, folder: get("folder").value, brief: message };
+      await invoke("start", { request });
+      active = true;
+      chime("start");
+      localStorage.setItem("spiral-work-folder", request.folder);
+      tabs[0].click();
+      notice("Task queued for Orchestrator.");
+    }
+    prompt.value = "";
     showCompletion(null);
-    chime("start");
-    localStorage.setItem("spiral-work-folder", request.folder);
-    tabs[0].click();
-    notice("Task queued for Orchestrator.");
-  });
-});
-get("message").addEventListener("submit", event => {
-  event.preventDefault();
-  action(async () => {
-    await invoke("queue", { recipient: roles[role], message: get("followup").value });
-    showCompletion(null);
-    get("followup").value = "";
-    notice("Message queued.");
   });
 });
 get("attach").addEventListener("click", () => action(() => invoke("attach")));
 get("stop").addEventListener("click", () => {
   action(async () => {
     await invoke("stop");
+    active = false;
     showCompletion(null);
     chime("stop");
     notice("Run stopped.");

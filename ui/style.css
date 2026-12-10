@@ -18,7 +18,7 @@ button, input, select {
   padding: 0 var(--space-4);
   border-radius: var(--radius-pill);
 }
-.folder-field { display: grid; gap: var(--space-2); }
+.folder-field, .prompt-field { display: grid; gap: var(--space-2); }
 .folder-controls { display: flex; gap: var(--space-2); }
 .folder-controls button { flex-shrink: 0; font-size: 13px; padding-inline: var(--space-3); }
 button, select { cursor: pointer; font-weight: 500; }
@@ -97,7 +97,7 @@ textarea {
   padding: var(--space-3) var(--space-4);
 }
 input::placeholder, textarea::placeholder { color: var(--ink-muted); }
-.setup #start { margin-top: auto; }
+.setup #submit-prompt { margin-top: auto; }
 .workspace-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3); }
 .workspace-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 .run-status, .completion-metrics {
@@ -138,8 +138,9 @@ input::placeholder, textarea::placeholder { color: var(--ink-muted); }
 .terminal {
   display: flex;
   flex-direction: column;
-  flex: none;
-  height: clamp(240px, 54vh, 560px);
+  flex: 1 1 0;
+  min-height: 240px;
+  contain: size;
   background: var(--surface-muted);
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -171,8 +172,6 @@ input::placeholder, textarea::placeholder { color: var(--ink-muted); }
 .ansi-underline { text-decoration: underline; }
 pre { min-height: 0; flex: 1; margin: 0; overflow: auto; padding: var(--space-4); font: 13px/1.55 "JetBrains Mono", ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 [hidden] { display: none; }
-.message { display: flex; gap: var(--space-2); }
-.message button { flex-shrink: 0; }
 #notice { font-size: 13px; color: var(--ink-muted); overflow-wrap: anywhere; }
 #notice:empty { display: none; }
 #notice[data-error="true"] { color: var(--danger-ink); }
@@ -188,9 +187,7 @@ pre { min-height: 0; flex: 1; margin: 0; overflow: auto; padding: var(--space-4)
 @media (max-width: 580px) {
   main { grid-template-columns: 1fr; }
   textarea { height: 104px; }
-}
-@media (max-width: 420px) {
-  .message { flex-direction: column; }
+  .terminal { min-height: clamp(240px, 48vh, 440px); }
 }
 
 dialog {
