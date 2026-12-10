@@ -102,26 +102,42 @@ try {
   // A malformed saved selection can be replaced in Models.
 }
 const catalogs = { local: null, openai: null };
+const contextFormat = new Intl.NumberFormat();
 let localCatalogEndpoint;
 const dialog = get("model-dialog");
 const modelRows = roles.map((name, index) => {
   const row = get("role-model").content.firstElementChild.cloneNode(true);
   const [provider, model] = row.querySelectorAll("select");
+  const context = row.querySelector(".model-context");
   const label = name[0].toUpperCase() + name.slice(1);
   row.querySelector(".role-provider span").textContent = label;
   provider.setAttribute("aria-label", label + " provider");
   model.setAttribute("aria-label", label + " model");
+  context.id = name + "-context";
+  model.setAttribute("aria-describedby", context.id);
   get("role-models").append(row);
   provider.addEventListener("change", () => fillModels(index));
-  return { provider, model };
+  model.addEventListener("change", () => showContext(index));
+  return { provider, model, context };
 });
+
+function showContext(index) {
+  const { provider, model, context } = modelRows[index];
+  const tokens = provider.value === "local"
+    ? catalogs.local?.find(choice => choice.id === model.value)?.contextWindow
+    : null;
+  context.textContent = tokens ? `${contextFormat.format(tokens)}-token context window` : "";
+  context.hidden = !tokens;
+}
 
 function fillModels(index, desired = "") {
   const { provider, model } = modelRows[index];
   const available = catalogs[provider.value];
-  const choices = available ?? (desired ? [desired] : []);
+  const ids = provider.value === "local" ? available?.map(choice => choice.id) : available;
+  const choices = ids ?? (desired ? [desired] : []);
   model.replaceChildren(new Option("Choose model", ""), ...choices.map(id => new Option(id, id)));
   model.value = choices.includes(desired) ? desired : choices.length === 1 ? choices[0] : "";
+  showContext(index);
 }
 
 function providerStatus(provider, message, error = false) {
@@ -183,6 +199,9 @@ get("connect-openai").addEventListener("click", () => loadModels("openai"));
 get("endpoint").addEventListener("input", () => {
   catalogs.local = null;
   providerStatus("local", "");
+  for (const [index, row] of modelRows.entries()) {
+    if (row.provider.value === "local") fillModels(index, row.model.value);
+  }
 });
 get("cancel-models").addEventListener("click", () => dialog.close());
 dialog.addEventListener("close", () => { get("openai-key").value = ""; });
