@@ -32,6 +32,128 @@ let renderedTerminal;
 let displayedRun;
 get("folder").value = localStorage.getItem("spiral-work-folder") ?? "";
 get("blender-mcp").checked = localStorage.getItem("spiral-blender-mcp") === "true";
+let profiles = [];
+let runProfiles = [];
+let renderedProfiles;
+let selectedProfiles = new Set();
+const profileDropdown = get("profile-dropdown");
+const profileSummary = get("profile-summary");
+const profileSummaryLabel = get("profile-summary-label");
+const profileSearch = get("filter-profiles");
+const profileList = get("run-profiles");
+try {
+  const saved = JSON.parse(localStorage.getItem("spiral-run-profiles"));
+  if (Array.isArray(saved)) selectedProfiles = new Set(saved.filter(id => typeof id === "string"));
+} catch {
+  // An invalid stored selection can be set again in Run profiles.
+}
+
+function saveProfiles() {
+  localStorage.setItem("spiral-run-profiles", JSON.stringify([...selectedProfiles]));
+}
+
+function filterProfiles() {
+  const query = profileSearch.value.trim().toLowerCase();
+  let matches = 0;
+  for (const label of profileList.children) {
+    const match = label.textContent.toLowerCase().includes(query);
+    label.hidden = !match;
+    if (match) matches++;
+  }
+  const empty = get("profile-empty");
+  empty.hidden = matches > 0;
+  empty.textContent = query ? "No matching profiles" : active ? "No profiles selected" : "No profiles available";
+}
+
+function renderProfiles() {
+  const visible = active ? runProfiles : profiles;
+  const key = JSON.stringify([active, visible]);
+  if (renderedProfiles !== key) {
+    renderedProfiles = key;
+    profileList.replaceChildren(...visible.map(({ id, name }) => {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = id;
+      label.className = "run-option";
+      label.append(input, name);
+      input.addEventListener("change", () => {
+        if (input.checked) selectedProfiles.add(id);
+        else selectedProfiles.delete(id);
+        saveProfiles();
+        renderProfiles();
+      });
+      return label;
+    }));
+    filterProfiles();
+  }
+  for (const input of profileList.querySelectorAll("input")) {
+    input.checked = active || selectedProfiles.has(input.value);
+    input.disabled = busy || active;
+  }
+  const selected = visible.filter(({ id }) => active || selectedProfiles.has(id));
+  let summary = active ? "No profiles selected" : "Select profiles";
+  if (selected.length === 1) summary = selected[0].name;
+  else if (selected.length > 1) summary = `${selected.length} selected`;
+  if (profileSummaryLabel.textContent !== summary) profileSummaryLabel.textContent = summary;
+  profileSummaryLabel.title = selected.length === 1 ? summary : "";
+  get("import-profiles").hidden = active;
+  get("import-profiles").disabled = busy;
+}
+
+profileSearch.addEventListener("input", filterProfiles);
+profileDropdown.addEventListener("toggle", () => {
+  if (profileDropdown.open) profileSearch.focus();
+  else if (profileSearch.value) {
+    profileSearch.value = "";
+    filterProfiles();
+  }
+});
+profileDropdown.addEventListener("keydown", event => {
+  if (event.key === "Enter" && event.target === profileSearch) event.preventDefault();
+  if (event.key === "Escape" && profileDropdown.open) {
+    profileDropdown.open = false;
+    profileSummary.focus();
+  }
+});
+document.addEventListener("click", event => {
+  if (profileDropdown.open && !profileDropdown.contains(event.target)) profileDropdown.open = false;
+});
+
+const packPromptDialog = get("pack-prompt-dialog");
+const packPromptText = get("pack-prompt-text");
+const packPromptStatus = get("pack-prompt-status");
+const downloadPackPrompt = get("download-pack-prompt");
+
+get("open-pack-prompt").addEventListener("click", async () => {
+  packPromptStatus.textContent = "";
+  packPromptStatus.dataset.error = "false";
+  packPromptDialog.showModal();
+  if (packPromptText.value) return;
+  downloadPackPrompt.disabled = true;
+  try {
+    packPromptText.value = await invoke("profile_pack_prompt");
+  } catch (error) {
+    packPromptStatus.textContent = String(error);
+    packPromptStatus.dataset.error = "true";
+  } finally {
+    downloadPackPrompt.disabled = false;
+  }
+});
+
+downloadPackPrompt.addEventListener("click", async () => {
+  downloadPackPrompt.disabled = true;
+  packPromptStatus.textContent = "";
+  packPromptStatus.dataset.error = "false";
+  try {
+    if (await invoke("download_profile_pack_prompt")) packPromptStatus.textContent = "Prompt saved.";
+  } catch (error) {
+    packPromptStatus.textContent = String(error);
+    packPromptStatus.dataset.error = "true";
+  } finally {
+    downloadPackPrompt.disabled = false;
+  }
+});
 
 let lastCompletion;
 let completionSeen = false;
@@ -88,6 +210,7 @@ function controls() {
   get("prompt").placeholder = active ? "Write a follow-up…" : "Describe the task for the agents…";
   get("submit-prompt").textContent = active ? "Queue message" : "Start run";
   for (const button of get("attachment-list").querySelectorAll("button")) button.disabled = busy;
+  renderProfiles();
 }
 
 const defaults = {
@@ -229,6 +352,7 @@ async function refresh() {
     const snapshot = await invoke("snapshot", { role: selected });
     if (requestedVersion !== actionVersion) return;
     active = Boolean(snapshot);
+    runProfiles = snapshot?.run.profiles ?? [];
     controls();
     if (selected !== role) return;
     void restoreSentImages(snapshot?.images);
@@ -313,6 +437,19 @@ get("choose-folder").addEventListener("click", () => action(async () => {
   }
 }));
 
+get("import-profiles").addEventListener("click", () => action(async () => {
+  const imported = await invoke("import_profiles");
+  if (!imported.length) return;
+  for (const profile of imported) {
+    const index = profiles.findIndex(item => item.id === profile.id);
+    if (index === -1) profiles.push(profile);
+    else profiles[index] = profile;
+    selectedProfiles.add(profile.id);
+  }
+  saveProfiles();
+  notice("Profiles imported and selected.");
+}));
+
 get("setup").addEventListener("submit", event => {
   event.preventDefault();
   const prompt = get("prompt");
@@ -335,8 +472,10 @@ get("setup").addEventListener("submit", event => {
       notice("Starting Herdr…");
       const request = {
         ...config, folder: get("folder").value, brief: message, blender_mcp: get("blender-mcp").checked, images,
+        profile_ids: [...selectedProfiles],
       };
       await invoke("start", { request });
+      runProfiles = profiles.filter(profile => selectedProfiles.has(profile.id));
       active = true;
       chime("start");
       localStorage.setItem("spiral-work-folder", request.folder);
@@ -362,6 +501,11 @@ get("stop").addEventListener("click", () => {
 
 document.addEventListener("DOMContentLoaded", () => {
   if (window.__TAURI__) {
+    invoke("list_profiles").then(available => {
+      const known = new Set(profiles.map(profile => profile.id));
+      profiles = [...available.filter(profile => !known.has(profile.id)), ...profiles];
+      renderProfiles();
+    }).catch(error => notice(String(error), true));
     refresh();
     setInterval(refresh, 850);
   }

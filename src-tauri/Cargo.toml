@@ -16,6 +16,7 @@ tokio = { version = "1", features = ["macros", "process", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 tauri-plugin-dialog = "2"
+zip = { version = "8.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.dev.package.tao]
 # Tao prints a debug message on every unmapped logical key event on Linux.

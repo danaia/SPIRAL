@@ -10,7 +10,17 @@ Install Rust, the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequ
 ./start.sh
 ```
 
-Build an executable with `cargo build --release --manifest-path src-tauri/Cargo.toml`. The executable is created at `src-tauri/target/release/spiral`. It embeds the interface and needs no frontend server or ANGI checkout. Pi and Herdr are external runtime dependencies.
+SPIRAL prefers the tools in `$XDG_DATA_HOME/spiral-runtime/node_modules/.bin`, using `~/.local/share` as the default data directory. To provide a dedicated Pi and Node.js runtime, run:
+
+```sh
+npm install --prefix "${XDG_DATA_HOME:-$HOME/.local/share}/spiral-runtime" --save-exact @earendil-works/pi-coding-agent@1.9.0 node@24.16.0
+```
+
+## Package for Ubuntu
+
+With the Tauri CLI installed, run `cargo tauri build -- --locked` from the project root. The `.deb` is written to `src-tauri/target/release/bundle/deb/`. Install it with your package manager, then open **SPIRAL** from the app menu. The installed app embeds the interface and uses the available Pi and Herdr runtimes.
+
+For a standalone executable, run `cargo build --release --locked --manifest-path src-tauri/Cargo.toml`. The executable is at `src-tauri/target/release/spiral`.
 
 Choose a trusted **Work folder**, enter a brief, then select **Start run**. All three agents work in that folder, and SPIRAL remembers the folder for the next run. The orchestrator delegates to the builder, the builder hands off to the tester, and the tester reports back. Select a role to see its terminal output or queue a follow-up. **Open Herdr** attaches an interactive terminal for prompts that need direct input. **Stop run** stops the current named Herdr server.
 
@@ -23,6 +33,14 @@ The interface uses ANGI’s Pebble Line tokens and bundled Poppins fonts. The ap
 Open **Models** to load local models or connect an OpenAI project API key. Assign a provider and model to each role, then save the selections for the next run. An existing `OPENAI_API_KEY` can be used by selecting **Connect OpenAI** with the key field empty. SPIRAL saves the selections locally and keeps entered keys in memory for this app session and the Herdr run that uses them. OpenAI roles send task context to OpenAI.
 
 New runs use the local model's advertised context limit and compact before filling it. SPIRAL keeps a rolling checkpoint for each role and recalls brief excerpts and outcomes from earlier runs in the same work folder. Recall is bounded, redacts common credential formats, and is shared as background with the models selected for that run. The Linux chimes use PipeWire's `pw-play`.
+
+## Run profiles
+
+Use the searchable **Run profiles** dropdown in Run setup to select any combination of profiles. **Import ZIPs…** accepts multiple trusted ZIPs at once and selects them for the next run. SPIRAL remembers the library and your selection. Leave all profiles unchecked for a general run. Open **Pack prompt** to view or download the Markdown prompt for asking an AI agent to generate a compatible ZIP. [Profile pack prompt](docs/profile-pack-prompt.md)
+
+A ZIP needs a nonempty UTF-8 `AGENTS.md` at its root. It can also include `.spiral/HANDOFF.md`, `.spiral/MVP-ACCEPTANCE.md`, `.spiral/SKILLS.md`, `.spiral/roles/{orchestrator,builder,tester}.md`, and `.spiral/skills/<name>/SKILL.md`. Reimport a ZIP with the same filename to update that saved profile. SPIRAL saves a private copy of the selected documents with each new run. Pi gets the shared guidance and its own role file at startup and reads individual skill files as needed. Importing a profile leaves the work folder untouched. Selected instructions are sent to the models assigned to the run.
+
+**Rust Vulkan 3D engine** is included from the [Qwen Rust engine pack](docs/SPIRAL-Qwen-Rust-Engine-Pack.zip). Choose the standalone engine repository as the Work folder. For a first task, enter “Establish the RTX 5090 Vulkan baseline (R3D-0001). Check GPU and Vulkan enumeration and run a time-bounded window probe if available. Stop after independent verification or a reported blocker.” The profile carries the later acceptance stages for rendering, navigation, UI and profiling. Its Tester keeps shell access for checks and has Pi's edit and write tools disabled. The completion badge reflects a Tester report linked to the current assignment. The required check results and worktree identity are recorded by the roles in their handoffs.
 
 For Blender work, start the Blender Lab add-on on `127.0.0.1:9876` and enable **Work in live Blender** before starting a run. The builder can inspect and edit the live scene. The tester receives the scene inspection tool. Use the task brief to specify any file you want the builder to save.
 
