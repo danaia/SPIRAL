@@ -31,6 +31,56 @@ let renderedTerminal;
 let displayedRun;
 get("folder").value = localStorage.getItem("spiral-work-folder") ?? "";
 
+const chimeNotes = {
+  start: [440, 587.33],
+  stop: [587.33, 440],
+  complete: [523.25, 659.25, 783.99],
+};
+let audio;
+let lastCompletion;
+let completionSeen = false;
+
+function enableChimes() {
+  try {
+    const Context = window.AudioContext ?? window.webkitAudioContext;
+    if (!Context) return;
+    audio ??= new Context();
+    if (audio.state === "suspended") void audio.resume().catch(() => {});
+  } catch {
+    // Playback support varies by desktop audio configuration.
+  }
+}
+
+function chime(event) {
+  if (!audio || audio.state !== "running") return;
+  const start = audio.currentTime + 0.02;
+  for (const [index, pitch] of chimeNotes[event].entries()) {
+    const time = start + index * 0.10;
+    const oscillator = audio.createOscillator();
+    const envelope = audio.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.value = pitch;
+    envelope.gain.setValueAtTime(0.001, time);
+    envelope.gain.exponentialRampToValueAtTime(0.045, time + 0.02);
+    envelope.gain.exponentialRampToValueAtTime(0.001, time + 0.26);
+    oscillator.connect(envelope).connect(audio.destination);
+    oscillator.start(time);
+    oscillator.stop(time + 0.27);
+  }
+}
+
+window.addEventListener("pointerdown", enableChimes, { once: true });
+window.addEventListener("keydown", enableChimes, { once: true });
+
+function showCompletion(completion) {
+  get("run-complete").hidden = !completion;
+  if (completionSeen && completion && completion !== lastCompletion) {
+    chime("complete");
+  }
+  completionSeen = true;
+  if (completion) lastCompletion = completion;
+}
+
 function notice(message, error = false) {
   get("notice").textContent = message;
   get("notice").dataset.error = String(error);
@@ -164,6 +214,7 @@ async function refresh() {
     active = Boolean(snapshot);
     controls();
     if (selected !== role) return;
+    showCompletion(snapshot?.completion);
     if (displayedRun !== snapshot?.run.id) {
       displayedRun = snapshot?.run.id;
       for (const position of terminalPositions) Object.assign(position, { top: 0, follow: true });
@@ -236,10 +287,13 @@ get("choose-folder").addEventListener("click", () => action(async () => {
 
 get("setup").addEventListener("submit", event => {
   event.preventDefault();
+  enableChimes();
   action(async () => {
     notice("Starting Herdr…");
     const request = { ...config, folder: get("folder").value, brief: get("brief").value };
     await invoke("start", { request });
+    showCompletion(null);
+    chime("start");
     localStorage.setItem("spiral-work-folder", request.folder);
     tabs[0].click();
     notice("Task queued for Orchestrator.");
@@ -249,15 +303,21 @@ get("message").addEventListener("submit", event => {
   event.preventDefault();
   action(async () => {
     await invoke("queue", { recipient: roles[role], message: get("followup").value });
+    showCompletion(null);
     get("followup").value = "";
     notice("Message queued.");
   });
 });
 get("attach").addEventListener("click", () => action(() => invoke("attach")));
-get("stop").addEventListener("click", () => action(async () => {
-  await invoke("stop");
-  notice("Run stopped.");
-}));
+get("stop").addEventListener("click", () => {
+  enableChimes();
+  action(async () => {
+    await invoke("stop");
+    showCompletion(null);
+    chime("stop");
+    notice("Run stopped.");
+  });
+});
 if (window.__TAURI__) {
   refresh();
   setInterval(refresh, 850);
