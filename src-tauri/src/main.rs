@@ -1,8 +1,12 @@
+mod audio;
+mod memory;
+mod metrics;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs, io,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -119,7 +123,7 @@ impl App {
         )
     }
 
-    async fn dispatch(&self, run: &Run) -> Result<()> {
+    async fn dispatch(&self, run: &Run) -> Result<bool> {
         let mut paths = Vec::new();
         let queue = self.root.join(&run.id).join("mail");
         for entry in fs::read_dir(&queue)
@@ -134,7 +138,7 @@ impl App {
             }
         }
         if paths.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         paths.sort_unstable();
         let live = herdr_json(&run.id, &["agent", "list"]).await?;
@@ -168,7 +172,9 @@ impl App {
                 continue;
             }
             if agent.is_none() {
-                start_role(run, index).await?;
+                if !start_role_if_available(run, index).await? {
+                    continue;
+                }
                 // Pi's integration can report readiness after Herdr detects the process.
                 let fresh = herdr_json(&run.id, &["agent", "list"]).await?;
                 if !fresh["agents"].as_array().is_some_and(|agents| {
@@ -188,13 +194,13 @@ impl App {
             {
                 // Herdr serializes launches. Warm the builder while the orchestrator
                 // processes the brief, then refresh role state before more delivery.
-                if let Err(error) = start_role(run, 1).await {
+                if let Err(error) = start_role_if_available(run, 1).await {
                     eprintln!("Builder warm-up failed: {error}");
                 }
-                return Ok(());
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(sent.into_iter().any(|delivered| delivered))
     }
 }
 
@@ -256,20 +262,20 @@ fn ready_for_prompt(agent: &Value) -> bool {
         )
 }
 
-fn prompt_rejected_before_delivery(error: &str) -> bool {
+fn herdr_error_code(error: &str) -> Option<String> {
     // Herdr puts its JSON response on stdout even when the CLI exits with an error.
-    error
-        .lines()
-        .filter_map(|line| {
-            let start = line.find('{')?;
-            serde_json::from_str::<Value>(&line[start..]).ok()
-        })
-        .any(|response| {
-            matches!(
-                response["error"]["code"].as_str(),
-                Some("agent_not_found" | "agent_not_ready" | "agent_blocked")
-            )
-        })
+    error.lines().find_map(|line| {
+        let start = line.find('{')?;
+        let response: Value = serde_json::from_str(&line[start..]).ok()?;
+        response["error"]["code"].as_str().map(str::to_owned)
+    })
+}
+
+fn prompt_rejected_before_delivery(error: &str) -> bool {
+    matches!(
+        herdr_error_code(error).as_deref(),
+        Some("agent_not_found" | "agent_not_ready" | "agent_blocked")
+    )
 }
 
 async fn submit(run: &Run, index: usize, path: &Path, mail: &Mail) -> Result<bool> {
@@ -371,6 +377,24 @@ async fn herdr_json(id: &str, args: &[&str]) -> Result<Value> {
     Ok(response.get("result").cloned().unwrap_or(response))
 }
 
+async fn start_role_if_available(run: &Run, index: usize) -> Result<bool> {
+    let pane = &run.panes[index];
+    let result = herdr_json(&run.id, &["pane", "process-info", "--pane", pane]).await?;
+    let process = &result["process_info"];
+    let shell = process["shell_pid"].as_u64();
+    if shell.is_none() || process["foreground_process_group_id"].as_u64() != shell {
+        return Ok(false);
+    }
+
+    match start_role(run, index).await {
+        Ok(()) => Ok(true),
+        // The shell can become busy between the process check and Herdr's launch.
+        // Leave the handoff queued so discovery can pick up the existing agent.
+        Err(error) if herdr_error_code(&error).as_deref() == Some("agent_pane_busy") => Ok(false),
+        Err(error) => Err(format!("Could not start {}: {error}", ROLES[index])),
+    }
+}
+
 async fn start_role(run: &Run, index: usize) -> Result<()> {
     let instruction = match index {
         0 => "Coordinate this software task. For a work request, your action is to call delegate once with recipient builder and a focused assignment including acceptance checks. Builder delegates verification to tester. Leave implementation and verification to those roles. On a tester report, summarize what passed or what remains.",
@@ -428,6 +452,14 @@ fn field(value: &Value, key: &str) -> Result<String> {
 
 #[tauri::command]
 async fn models(endpoint: String) -> Result<Vec<String>> {
+    Ok(local_catalog(&endpoint)
+        .await?
+        .iter()
+        .filter_map(|model| model["id"].as_str().map(str::to_owned))
+        .collect())
+}
+
+async fn local_catalog(endpoint: &str) -> Result<Vec<Value>> {
     let mut url = reqwest::Url::parse(endpoint.trim()).map_err(err)?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
@@ -444,7 +476,7 @@ async fn models(endpoint: String) -> Result<Vec<String>> {
     fetch_models(url, None).await
 }
 
-async fn fetch_models(url: reqwest::Url, key: Option<&str>) -> Result<Vec<String>> {
+async fn fetch_models(url: reqwest::Url, key: Option<&str>) -> Result<Vec<Value>> {
     let request = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
@@ -466,10 +498,7 @@ async fn fetch_models(url: reqwest::Url, key: Option<&str>) -> Result<Vec<String
     let data = response["data"]
         .as_array()
         .ok_or("Expected an OpenAI-compatible model list.")?;
-    Ok(data
-        .iter()
-        .filter_map(|model| model["id"].as_str().map(str::to_owned))
-        .collect())
+    Ok(data.clone())
 }
 
 #[tauri::command]
@@ -496,7 +525,9 @@ async fn connect_openai(app: tauri::State<'_, App>, api_key: String) -> Result<V
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             match (fields.next(), fields.next()) {
-                (Some("openai"), Some(model)) if available.iter().any(|id| id == model) => {
+                (Some("openai"), Some(model))
+                    if available.iter().any(|entry| entry["id"] == model) =>
+                {
                     Some(model.to_owned())
                 }
                 _ => None,
@@ -528,7 +559,41 @@ async fn openai_models(app: tauri::State<'_, App>) -> Result<Vec<String>> {
         .unwrap_or_default())
 }
 
-async fn setup(root: &Path, run: &mut Run, endpoint: &str, openai_key: Option<&str>) -> Result<()> {
+fn local_model_config(id: &str, model: &Value) -> (Value, Value) {
+    let context = [
+        "/context_length",
+        "/max_model_len",
+        "/max_context_length",
+        "/limit/context",
+        "/meta/n_ctx",
+    ]
+    .iter()
+    .filter_map(|path| model.pointer(path).and_then(Value::as_u64))
+    .filter(|tokens| *tokens > 0)
+    .min()
+    .unwrap_or(32_768);
+    let output = model
+        .pointer("/limit/output")
+        .and_then(Value::as_u64)
+        .filter(|tokens| *tokens > 0)
+        .unwrap_or(context)
+        .min(context / 3)
+        .clamp(1, 16_384);
+    let config = json!({"id": id, "name": id, "contextWindow": context, "maxTokens": output});
+    let compaction = json!({
+        "reserveTokens": (output + context / 6).min(context.saturating_sub(1)),
+        "keepRecentTokens": (context / 6).min(6_000)
+    });
+    (config, compaction)
+}
+
+async fn setup(
+    root: &Path,
+    run: &mut Run,
+    endpoint: &str,
+    openai_key: Option<&str>,
+    brief: &str,
+) -> Result<()> {
     let directory = root.join(&run.id);
     let pi = directory.join("pi");
     private_dir(&pi.join("extensions"))?;
@@ -547,12 +612,30 @@ async fn setup(root: &Path, run: &mut Run, endpoint: &str, openai_key: Option<&s
         local_models.push(model);
     }
     if !local_models.is_empty() {
+        let catalog = local_catalog(endpoint).await?;
+        let mut definitions = Vec::new();
+        let mut overrides = serde_json::Map::new();
+        for id in local_models {
+            let model = catalog
+                .iter()
+                .find(|model| model["id"] == id)
+                .ok_or_else(|| format!("The local endpoint does not list {id}."))?;
+            let (config, compaction) = local_model_config(id, model);
+            definitions.push(config);
+            overrides.insert(format!("spiral/{id}"), compaction);
+        }
         save(
             &pi.join("models.json"),
             &json!({"providers": {"spiral": {
                 "baseUrl": endpoint, "api": "openai-completions", "apiKey": "lm-studio",
-                "models": local_models.iter().map(|model| json!({"id": model, "name": model})).collect::<Vec<_>>()
+                "models": definitions
             }}}),
+        )?;
+        save(
+            &pi.join("settings.json"),
+            &json!({"compaction": {
+                "enabled": true, "modelOverrides": overrides
+            }}),
         )?;
     }
     fs::write(
@@ -560,8 +643,22 @@ async fn setup(root: &Path, run: &mut Run, endpoint: &str, openai_key: Option<&s
         include_str!("delegate.mjs"),
     )
     .map_err(err)?;
+    fs::write(
+        pi.join("extensions/workflow.ts"),
+        include_str!("workflow.mjs"),
+    )
+    .map_err(err)?;
+    if let Err(error) = memory::prepare(root, &directory, &run.folder, brief) {
+        eprintln!("Project recall unavailable: {error}");
+    }
+    let shell = directory.join("pane-shell");
+    fs::write(&shell, "#!/bin/sh\nexec /bin/bash --norc \"$@\"\n").map_err(err)?;
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).map_err(err)?;
     let config = directory.join("herdr.toml");
-    fs::write(&config, "onboarding = false\n[terminal]\ndefault_shell = \"/bin/bash\"\nshell_mode = \"non_login\"\n[update]\nversion_check = false\nmanifest_check = false\n[session]\nresume_agents_on_restore = true\nstartup_per_agent_delay_ms = 500\n").map_err(err)?;
+    // Start panes with a predictable prompt. Interactive shell plugins can intercept
+    // the multiline command Herdr uses to launch an agent.
+    let shell = serde_json::to_string(&shell).map_err(err)?;
+    fs::write(&config, format!("onboarding = false\n[terminal]\ndefault_shell = {shell}\nshell_mode = \"non_login\"\n[update]\nversion_check = false\nmanifest_check = false\n[session]\nresume_agents_on_restore = true\nstartup_per_agent_delay_ms = 500\n")).map_err(err)?;
 
     let mut install = herdr_command();
     install
@@ -703,24 +800,6 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         return Err("Choose a project directory.".into());
     }
     let endpoint = request.endpoint.trim().trim_end_matches('/');
-    let local: Vec<&ModelChoice> = request
-        .selections
-        .iter()
-        .filter(|choice| choice.provider == Provider::Local)
-        .collect();
-    if !local.is_empty() {
-        let available = models(endpoint.to_owned()).await?;
-        if let Some(choice) = local
-            .into_iter()
-            .find(|choice| !available.contains(&choice.model))
-        {
-            return Err(format!(
-                "The local endpoint does not list {}.",
-                choice.model
-            ));
-        }
-    }
-
     let openai_key = {
         let selections: Vec<&ModelChoice> = request
             .selections
@@ -754,7 +833,14 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         panes: Default::default(),
     };
     let result = async {
-        setup(&app.root, &mut run, endpoint, openai_key.as_deref()).await?;
+        setup(
+            &app.root,
+            &mut run,
+            endpoint,
+            openai_key.as_deref(),
+            &request.brief,
+        )
+        .await?;
         app.enqueue(
             &run,
             Mail {
@@ -800,6 +886,23 @@ async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
         "terminal": terminal, "completion": completion,
         "error": agents.err().or(app.delivery_error.lock().await.clone())}),
     )
+}
+
+#[tauri::command]
+async fn completion_metrics(
+    app: tauri::State<'_, App>,
+    completion: String,
+) -> Result<metrics::CompletionMetrics> {
+    let run = app.active()?.ok_or("There is no active run.")?;
+    let directory = app.root.join(run.id);
+    tauri::async_runtime::spawn_blocking(move || {
+        if verified_completion(&directory.join("mail"))?.as_deref() != Some(&completion) {
+            return Err("The run has a newer assignment.".into());
+        }
+        metrics::collect(&directory, &completion)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -892,8 +995,10 @@ fn main() {
                     let Ok(Some(run)) = app.active() else {
                         continue;
                     };
-                    if let Err(error) = app.dispatch(&run).await {
-                        *app.delivery_error.lock().await = Some(error);
+                    match app.dispatch(&run).await {
+                        Ok(true) => *app.delivery_error.lock().await = None,
+                        Ok(false) => {}
+                        Err(error) => *app.delivery_error.lock().await = Some(error),
                     }
                 }
             });
@@ -905,7 +1010,9 @@ fn main() {
             openai_models,
             choose_work_folder,
             start,
+            audio::play_chime,
             snapshot,
+            completion_metrics,
             queue,
             stop,
             attach
@@ -967,6 +1074,21 @@ mod tests {
     }
 
     #[test]
+    fn reserves_compaction_space_from_the_server_context_limit() {
+        let (definition, compaction) = local_model_config(
+            "example",
+            &json!({
+                "context_length": 32_768, "max_model_len": 131_072,
+                "limit": {"context": 32_768, "output": 32_760}
+            }),
+        );
+        assert_eq!(definition["contextWindow"], 32_768);
+        assert_eq!(definition["maxTokens"], 10_922);
+        assert_eq!(compaction["reserveTokens"], 16_383);
+        assert_eq!(compaction["keepRecentTokens"], 5461);
+    }
+
+    #[test]
     #[ignore = "requires Pi, Herdr and access to the configured LM Studio server"]
     fn live_delegation() {
         tauri::async_runtime::block_on(async {
@@ -991,7 +1113,12 @@ mod tests {
             };
             let began = time::Instant::now();
             let result: Result<()> = async {
-                setup(&root, &mut run, "http://100.102.192.7:1234/v1", None).await?;
+                setup(&root, &mut run, "http://100.102.192.7:1234/v1", None, "Smoke test").await?;
+                // A short fixture still needs a cut point for the manual compaction check.
+                let settings = root.join(&run.id).join("pi/settings.json");
+                let mut config: Value = serde_json::from_slice(&fs::read(&settings).map_err(err)?).map_err(err)?;
+                config["compaction"]["modelOverrides"]["spiral/qwen/qwen4-35b-a3b"]["keepRecentTokens"] = json!(50);
+                save(&settings, &config)?;
                 app.enqueue(&run, Mail {
                     sender: "user".into(), recipient: "orchestrator".into(),
                     message: "Smoke test. Call delegate with recipient builder and this assignment: create note.txt containing spiral, then call delegate with recipient tester and ask them to read the file and submit a passing report with report_verification. Only builder should write the file. Work stays inside this temporary directory.".into(),
@@ -1002,9 +1129,41 @@ mod tests {
                     app.dispatch(&run).await?;
                     if fs::read_to_string(run.folder.join("note.txt")).is_ok_and(|text| text.trim() == "spiral") {
                         let mail = root.join(&run.id).join("mail");
-                        if verified_completion(&mail)?.is_some() {
-                            eprintln!("Orchestrator, builder and tester handoffs completed in {:.2?}", began.elapsed());
-                            return Ok(());
+                        if let Some(id) = verified_completion(&mail)? {
+                            let metrics = serde_json::to_value(metrics::collect(&root.join(&run.id), &id)?).map_err(err)?;
+                            assert!(metrics["elapsed_ms"].as_u64().is_some_and(|value| value > 0));
+                            assert!(metrics["output_tokens_per_second"].as_f64().is_some_and(|value| value > 0.0));
+                            eprintln!("Orchestrator, builder and tester handoffs completed in {:.2?}; {metrics}", began.elapsed());
+                            let live = herdr_json(&run.id, &["agent", "list"]).await?;
+                            let tester = live["agents"].as_array().and_then(|agents| {
+                                agents.iter().find(|agent| agent["pane_id"] == run.panes[2])
+                            }).ok_or("Tester session missing")?;
+                            if !ready_for_prompt(tester) {
+                                time::sleep(MAIL_INTERVAL).await;
+                                continue;
+                            }
+                            let session = PathBuf::from(field(&tester["agent_session"], "value")?);
+                            herdr(&run.id, &["pane", "send-text", &run.panes[2], "/compact"]).await?;
+                            herdr(&run.id, &["pane", "send-keys", &run.panes[2], "enter"]).await?;
+                            let compact_deadline = time::Instant::now() + Duration::from_secs(10);
+                            while time::Instant::now() < compact_deadline {
+                                let text = fs::read_to_string(&session).map_err(err)?;
+                                if text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                                    .any(|record| record["type"] == "compaction"
+                                        && record["summary"].as_str().is_some_and(|summary|
+                                            summary.contains("SPIRAL continuation checkpoint") && summary.contains("Latest assignment:")))
+                                {
+                                    let next = root.join("next");
+                                    private_dir(&next)?;
+                                    memory::prepare(&root, &next, &run.folder, "Continue the previous file check")?;
+                                    let recalled = fs::read_to_string(next.join("run-memory.json")).map_err(err)?;
+                                    assert!(recalled.contains("Verified:") && recalled.contains("note.txt"));
+                                    eprintln!("Verified real Pi compaction and recall in a subsequent run");
+                                    return Ok(());
+                                }
+                                time::sleep(MAIL_INTERVAL).await;
+                            }
+                            return Err("Pi did not save the workflow checkpoint during /compact".into());
                         }
                     }
                     time::sleep(MAIL_INTERVAL).await;

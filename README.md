@@ -21,3 +21,5 @@ The [ANGI source review](docs/angie-agent-reverse-engineering.md) describes the 
 The interface uses ANGI’s Pebble Line tokens and bundled Poppins fonts. The appearance selector follows the system by default and remembers an explicit Light or Dark choice.
 
 Open **Models** to load local models or connect an OpenAI project API key. Assign a provider and model to each role, then save the selections for the next run. An existing `OPENAI_API_KEY` can be used by selecting **Connect OpenAI** with the key field empty. SPIRAL saves the selections locally and keeps entered keys in memory for this app session and the Herdr run that uses them. OpenAI roles send task context to OpenAI.
+
+New runs use the local model's advertised context limit and compact before filling it. SPIRAL keeps a rolling checkpoint for each role and recalls brief excerpts and outcomes from earlier runs in the same work folder. Recall is bounded, redacts common credential formats, and is shared as background with the models selected for that run. The Linux chimes use PipeWire's `pw-play`.

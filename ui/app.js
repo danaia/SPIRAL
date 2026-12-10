@@ -31,46 +31,13 @@ let renderedTerminal;
 let displayedRun;
 get("folder").value = localStorage.getItem("spiral-work-folder") ?? "";
 
-const chimeNotes = {
-  start: [440, 587.33],
-  stop: [587.33, 440],
-  complete: [523.25, 659.25, 783.99],
-};
-let audio;
 let lastCompletion;
 let completionSeen = false;
-
-function enableChimes() {
-  try {
-    const Context = window.AudioContext ?? window.webkitAudioContext;
-    if (!Context) return;
-    audio ??= new Context();
-    if (audio.state === "suspended") void audio.resume().catch(() => {});
-  } catch {
-    // Playback support varies by desktop audio configuration.
-  }
-}
+let visibleCompletion;
 
 function chime(event) {
-  if (!audio || audio.state !== "running") return;
-  const start = audio.currentTime + 0.02;
-  for (const [index, pitch] of chimeNotes[event].entries()) {
-    const time = start + index * 0.10;
-    const oscillator = audio.createOscillator();
-    const envelope = audio.createGain();
-    oscillator.type = "sine";
-    oscillator.frequency.value = pitch;
-    envelope.gain.setValueAtTime(0.001, time);
-    envelope.gain.exponentialRampToValueAtTime(0.045, time + 0.02);
-    envelope.gain.exponentialRampToValueAtTime(0.001, time + 0.26);
-    oscillator.connect(envelope).connect(audio.destination);
-    oscillator.start(time);
-    oscillator.stop(time + 0.27);
-  }
+  void invoke("play_chime", { event }).catch(() => {});
 }
-
-window.addEventListener("pointerdown", enableChimes, { once: true });
-window.addEventListener("keydown", enableChimes, { once: true });
 
 function showCompletion(completion) {
   get("run-complete").hidden = !completion;
@@ -79,6 +46,31 @@ function showCompletion(completion) {
   }
   completionSeen = true;
   if (completion) lastCompletion = completion;
+  if (visibleCompletion === completion) return;
+  visibleCompletion = completion;
+  get("completion-metrics").hidden = true;
+  if (completion) void showMetrics(completion);
+}
+
+async function showMetrics(completion) {
+  try {
+    const metrics = await invoke("completion_metrics", { completion });
+    if (visibleCompletion !== completion) return;
+    const seconds = Math.round(metrics.elapsed_ms / 100) / 10;
+    const minutes = Math.floor(seconds / 60);
+    const remaining = (seconds % 60).toFixed(1);
+    const elapsed = minutes ? `${minutes}m ${remaining}s` : `${remaining}s`;
+    get("elapsed-time").textContent = `${elapsed} elapsed`;
+    const rate = metrics.output_tokens_per_second;
+    get("token-rate").textContent = Number.isFinite(rate) ? `${rate.toFixed(1)} tok/s` : "Token rate unavailable";
+    get("completion-metrics").hidden = false;
+  } catch (error) {
+    if (visibleCompletion === completion) {
+      get("elapsed-time").textContent = "Run metrics unavailable";
+      get("token-rate").textContent = "";
+      get("completion-metrics").hidden = false;
+    }
+  }
 }
 
 function notice(message, error = false) {
@@ -235,7 +227,11 @@ async function refresh() {
       renderedTerminal = { role: selected, text: terminal };
       output.scrollTop = position.follow ? output.scrollHeight : position.top;
     }
-    if (snapshot?.error && snapshot.error !== lastError) notice(snapshot.error, true);
+    if (snapshot?.error && snapshot.error !== lastError) {
+      notice(snapshot.error, true);
+    } else if (!snapshot?.error && lastError && get("notice").textContent === lastError) {
+      notice("");
+    }
     lastError = snapshot?.error;
   } catch (error) {
     notice(String(error), true);
@@ -287,7 +283,6 @@ get("choose-folder").addEventListener("click", () => action(async () => {
 
 get("setup").addEventListener("submit", event => {
   event.preventDefault();
-  enableChimes();
   action(async () => {
     notice("Starting Herdr…");
     const request = { ...config, folder: get("folder").value, brief: get("brief").value };
@@ -310,7 +305,6 @@ get("message").addEventListener("submit", event => {
 });
 get("attach").addEventListener("click", () => action(() => invoke("attach")));
 get("stop").addEventListener("click", () => {
-  enableChimes();
   action(async () => {
     await invoke("stop");
     showCompletion(null);
