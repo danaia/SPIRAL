@@ -22,6 +22,21 @@ export default function register(pi) {
   const recipients = routes[sender];
   if (!folder || !recipients) return;
 
+  const liveBlender = process.env.SPIRAL_LIVE_BLENDER === "1";
+  let editedBlender = false;
+  let inspectedBlender = false;
+  if (liveBlender) {
+    pi.on("before_agent_start", () => {
+      editedBlender = false;
+      inspectedBlender = false;
+    });
+    pi.on("tool_result", event => {
+      if (event.isError) return;
+      if (event.toolName === "blender_execute_code") editedBlender = true;
+      if (event.toolName === "blender_scene_info") inspectedBlender = true;
+    });
+  }
+
   let images = [];
   pi.on("input", (event, ctx) => {
     images = [];
@@ -67,6 +82,9 @@ export default function register(pi) {
       message: Type.String({ minLength: 1, maxLength: 12000 }),
     }),
     async execute(_id, { recipient, message }) {
+      if (liveBlender && sender === "builder" && recipient === "tester" && !editedBlender) {
+        throw new Error("Apply the requested edit to the live scene using blender_execute_code before handing it to the tester.");
+      }
       return queue(folder, { sender, recipient, message, images });
     },
   });
@@ -78,6 +96,9 @@ export default function register(pi) {
       description: "Mark the builder's assignment verified after all requested checks pass. Include the checks and their results. Call this alone to end your turn.",
       parameters: Type.Object({ message: Type.String({ minLength: 1, maxLength: 12000 }) }),
       async execute(_id, { message }) {
+        if (liveBlender && !inspectedBlender) {
+          throw new Error("Inspect the live Blender scene using blender_scene_info before reporting verification.");
+        }
         const verified_assignment = JSON.parse(readFileSync(join(folder, "verification-assignment.json"), "utf8"));
         return queue(folder, { sender, recipient: "orchestrator", message, verified_assignment });
       },

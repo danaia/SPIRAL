@@ -456,6 +456,16 @@ async fn start_role(run: &Run, index: usize) -> Result<()> {
         1 => "Implement the assignment in this project. Preserve unrelated work. Run targeted checks. After edits and checks finish, call delegate by itself to hand tester a concise summary and exact check commands. Send real blockers to orchestrator.",
         _ => "Independently run the requested project checks. Do not edit files. After all checks pass, call report_verification by itself with the checks and results. If a check fails, use delegate to send the actionable failure to builder. If checks cannot run, use delegate to tell orchestrator what is blocked. A plain text reply does not deliver your report.",
     };
+    let blender_instruction = if run.blender_mcp {
+        match index {
+            0 => "Live Blender mode is on. Assign the requested changes to the open Blender scene via the Blender MCP edit tool. Require the builder to hand off the object names and the tester to inspect those objects in the same live scene. A standalone Python script or a syntax check does not satisfy a live Blender request.",
+            1 => "Live Blender mode is on. Inspect the live scene with blender_scene_info, then use blender_execute_code to make the requested changes in Blender itself. Preserve unrelated objects and existing work. For a new object, link it to the active scene, verify it is visible, and report its exact name to the tester. If requested to save a file, save to the requested path after applying the change. If MCP is unavailable, report a blocker instead of substituting a script.",
+            _ => "Live Blender mode is on. Use blender_scene_info to independently inspect the live scene. Check the named objects and visible properties against the assignment. If objects are missing or hidden, tell the builder what to fix. Verify only after confirming the result in Blender.",
+        }
+    } else {
+        ""
+    };
+    let instruction = format!("{instruction} {blender_instruction}");
     let model = if let Some(selections) = &run.selections {
         let choice = &selections[index];
         let provider = match choice.provider {
@@ -485,18 +495,14 @@ async fn start_role(run: &Run, index: usize) -> Result<()> {
         "--thinking",
         "off",
         "--no-approve",
+        "--no-mcp",
         "--no-skills",
         "--no-prompt-templates",
         "--append-system-prompt",
-        instruction,
+        &instruction,
     ];
-    if !run.blender_mcp || index == 0 {
-        args.push("--no-mcp");
-    }
     if index == 0 {
         args.extend(["--exclude-tools", "bash,edit,write"]);
-    } else if index == 2 && run.blender_mcp {
-        args.extend(["--exclude-tools", "mcp__blender__execute_blender_code"]);
     }
     herdr(&run.id, &args).await?;
     Ok(())
@@ -676,25 +682,17 @@ async fn setup(
     let pi = directory.join("pi");
     private_dir(&pi.join("extensions"))?;
     private_dir(&directory.join("mail"))?;
-    if run.blender_mcp {
+    let blender_bridge = if run.blender_mcp {
         blender::check_connection()?;
-        let executable = std::env::current_exe().map_err(err)?;
-        save(
-            &pi.join("mcp.json"),
-            &json!({
-                "autoEnableCodemode": false,
-                "mcpServers": {
-                    "blender": {
-                        "command": executable,
-                        "args": ["--blender-mcp"],
-                        "timeout": 100,
-                        "exposure": "direct",
-                        "description": "Read or edit the live local Blender scene."
-                    }
-                }
-            }),
-        )?;
-    }
+        fs::write(
+            pi.join("extensions/blender.ts"),
+            include_str!("blender-extension.mjs"),
+        )
+        .map_err(err)?;
+        Some(std::env::current_exe().map_err(err)?)
+    } else {
+        None
+    };
     let mut local_models = Vec::new();
     if let Some(selections) = &run.selections {
         for choice in selections
@@ -789,6 +787,14 @@ async fn setup(
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(err)?)
         .stderr(log);
+    server.env(
+        "SPIRAL_LIVE_BLENDER",
+        if run.blender_mcp { "1" } else { "0" },
+    );
+    server.env_remove("SPIRAL_BLENDER_BRIDGE");
+    if let Some(executable) = blender_bridge {
+        server.env("SPIRAL_BLENDER_BRIDGE", executable);
+    }
     server.env_remove("OPENAI_API_KEY");
     if let Some(key) = openai_key {
         server.env("OPENAI_API_KEY", key);
