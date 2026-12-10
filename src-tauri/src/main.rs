@@ -937,17 +937,37 @@ async fn stop(app: tauri::State<'_, App>) -> Result<()> {
 #[tauri::command]
 async fn attach(app: tauri::State<'_, App>) -> Result<()> {
     let run = app.active()?.ok_or("Start a run first.")?;
+    let log_path = app.root.join(&run.id).join("terminal.log");
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log_path)
+        .map_err(|error| format!("Could not open {}: {error}", log_path.display()))?;
     for candidate in ["kitty", "foot", "alacritty", "x-terminal-emulator"] {
         let mut terminal = Command::new(candidate);
-        match terminal.args(["-e", "herdr", "--session", &run.id]).spawn() {
+        terminal
+            .args(["-e", "herdr", "--session", &run.id])
+            .stderr(log.try_clone().map_err(err)?);
+        match terminal.spawn() {
             Ok(mut child) => {
-                tauri::async_runtime::spawn(async move {
-                    let _ = child.wait().await;
-                });
+                // Surface immediate launch failures while leaving a live terminal detached.
+                if let Ok(status) = time::timeout(Duration::from_millis(250), child.wait()).await {
+                    if !status.map_err(err)?.success() {
+                        return Err(format!(
+                            "{candidate} could not open Herdr. See {}.",
+                            log_path.display()
+                        ));
+                    }
+                } else {
+                    tauri::async_runtime::spawn(async move {
+                        let _ = child.wait().await;
+                    });
+                }
                 return Ok(());
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(err(error)),
+            Err(error) => return Err(format!("Could not open {candidate}: {error}")),
         }
     }
     Err("No supported terminal found.".into())
