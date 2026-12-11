@@ -1112,6 +1112,96 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
     result
 }
 
+#[derive(Serialize)]
+struct HistoryEntry {
+    timestamp: u128,
+    prompt: String,
+    recipient: String,
+    status: String,
+    outcome: Option<String>,
+}
+
+// Existing mail records provide a useful transcript, but do not contain project
+// snapshots. They must never be presented as restorable versions.
+fn project_history(root: &Path, folder: &Path) -> Result<Vec<HistoryEntry>> {
+    let mut history = Vec::new();
+    for run in fs::read_dir(root).map_err(err)?.flatten() {
+        if !run.file_name().to_string_lossy().starts_with("spiral-") {
+            continue;
+        }
+        let dir = run.path();
+        let Some(work) = fs::read(dir.join("run-memory.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice::<memory::Work>(&data).ok())
+        else {
+            continue;
+        };
+        if work.project != folder {
+            continue;
+        }
+        let Ok(mail) = fs::read_dir(dir.join("mail")) else {
+            continue;
+        };
+        let mut paths: Vec<_> = mail.flatten().map(|entry| entry.path()).collect();
+        paths.sort_unstable();
+        let mut current: Option<HistoryEntry> = None;
+        for path in paths {
+            let Some(status @ ("json" | "submitting" | "sent" | "failed")) =
+                path.extension().and_then(|s| s.to_str())
+            else {
+                continue;
+            };
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some(timestamp) = id.split('-').next().and_then(|s| s.parse().ok()) else {
+                continue;
+            };
+            let Some(message) = fs::read(&path)
+                .ok()
+                .and_then(|data| serde_json::from_slice::<Mail>(&data).ok())
+            else {
+                continue;
+            };
+            if message.sender == "user" {
+                if let Some(entry) = current.take() {
+                    history.push(entry);
+                }
+                current = Some(HistoryEntry {
+                    timestamp,
+                    prompt: message.message,
+                    recipient: message.recipient,
+                    status: status.to_owned(),
+                    outcome: None,
+                });
+            } else if message.sender == "tester"
+                && message.recipient == "orchestrator"
+                && status == "sent"
+            {
+                if let Some(entry) = current.as_mut() {
+                    entry.outcome = Some(message.message);
+                }
+            }
+        }
+        if let Some(entry) = current {
+            history.push(entry);
+        }
+    }
+    history.sort_by_key(|entry| std::cmp::Reverse(entry.timestamp));
+    Ok(history)
+}
+
+#[tauri::command]
+async fn history(app: tauri::State<'_, App>, folder: String) -> Result<Vec<HistoryEntry>> {
+    let folder = if let Some(run) = app.active()? {
+        run.folder
+    } else {
+        fs::canonicalize(folder)
+            .map_err(|error| format!("Choose a work folder to view its history: {error}"))?
+    };
+    project_history(&app.root, &folder)
+}
+
 #[tauri::command]
 async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
     let Some(run) = app.active()? else {
@@ -1329,6 +1419,7 @@ fn main() {
             dictation::start_dictation,
             dictation::control_dictation,
             snapshot,
+            history,
             completion_metrics,
             rate_outcome,
             attachment_preview,
