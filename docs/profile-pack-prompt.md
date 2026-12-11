@@ -1,6 +1,6 @@
 # Prompt for generating a SPIRAL profile pack
 
-Create a ZIP file that I can import through **Run profiles → Import ZIPs…** in SPIRAL. Ask me for the project type, expected tools, and required acceptance checks only if they are missing from my brief.
+Create a ZIP file that I can import through **Run profiles → Skills Pack** in SPIRAL. Ask me for the project type, expected tools, and required acceptance checks only if they are missing from my brief.
 
 Use a descriptive ZIP filename. Put the following UTF-8 Markdown files directly at the ZIP root, with no enclosing folder:
 

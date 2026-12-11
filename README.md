@@ -4,7 +4,7 @@ SPIRAL is a standalone Linux desktop console for delegating a local coding task 
 
 ## Run locally
 
-Install Rust, the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/), [Pi Dev](https://pi.dev/), and [Herdr](https://herdr.dev/). The app discovers `pi` and `herdr` on its executable search path. Connect to the tailnet before starting a run.
+Install Rust, the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/), [Pi Dev](https://pi.dev/), and [Herdr](https://herdr.dev/). Building from source also requires CMake, a C++ compiler, and libclang for the bundled Whisper runtime. The app discovers `pi` and `herdr` on its executable search path. Connect to the tailnet before starting a run.
 
 ```sh
 ./start.sh
@@ -32,13 +32,17 @@ The interface uses ANGI’s Pebble Line tokens and bundled Poppins fonts. The ap
 
 Open **Models** to load local models or connect an OpenAI project API key. Assign a provider and model to each role, then save the selections for the next run. An existing `OPENAI_API_KEY` can be used by selecting **Connect OpenAI** with the key field empty. SPIRAL saves the selections locally and keeps entered keys in memory for this app session and the Herdr run that uses them. OpenAI roles send task context to OpenAI.
 
+Select the microphone beneath the task or follow-up field to set up dictation. For offline English dictation, choose **Whisper Tiny English** (32 MB, faster) or **Whisper Base English** (60 MB, higher accuracy). **Download model** verifies and activates the selected model. A green dot by the microphone shows when dictation is ready. Models live in SPIRAL’s private app data directory at `${XDG_DATA_HOME:-$HOME/.local/share}/com.danaia.spiral/dictation-models/`. **Use OpenAI** accepts a project API key for the current session, a key connected in **Models**, or `OPENAI_API_KEY`. OpenAI dictation sends audio to OpenAI when transcription starts. You can switch models or providers from the **Dictation settings** button next to the microphone.
+
+Both providers use the default PipeWire microphone and require `pw-record`. The live waveform and timer show what SPIRAL is recording. Click the stop icon to finish recording and transcribe into the draft. During transcription, the stop icon cancels processing. Each recording is limited to three minutes and held in memory, with up to five minutes to retry a failed transcription.
+
 New runs use the local model's advertised context limit and compact before filling it. SPIRAL keeps a rolling checkpoint for each role and recalls brief excerpts and outcomes from earlier runs in the same work folder. Recall is bounded, redacts common credential formats, and is shared as background with the models selected for that run. The Linux chimes use PipeWire's `pw-play`.
 
 ## Run profiles
 
 **General Programming** uses SPIRAL’s standard workflow without profile-specific instructions, roles, or skills. **Vue 3 / Pinia / Flask / Bun** includes role guidance and skills for Vue clients and Flask APIs. [Vue 3 / Pinia / Flask / Bun pack](docs/SPIRAL-Qwen-Vue3-Pinia-Flask-Bun-Pack.zip)
 
-Use the searchable **Run profiles** dropdown in Run setup to select any combination of profiles. **Import ZIPs…** accepts multiple trusted ZIPs at once and selects them for the next run. SPIRAL remembers the library and your selection. Leave all profiles unchecked for a general run. Open **Pack prompt** to view or download the Markdown prompt for asking an AI agent to generate a compatible ZIP. [Profile pack prompt](docs/profile-pack-prompt.md)
+Use the searchable **Run profiles** dropdown in Run setup to select any combination of profiles. Open **Skills Pack** to copy a generation prompt and upload trusted ZIPs. Imported packs are selected for the next run. SPIRAL remembers the library and your selection. Leave all profiles unchecked for a general run. [Profile pack prompt](docs/profile-pack-prompt.md)
 
 A ZIP needs a nonempty UTF-8 `AGENTS.md` at its root. It can also include `.spiral/HANDOFF.md`, `.spiral/MVP-ACCEPTANCE.md`, `.spiral/SKILLS.md`, `.spiral/roles/{orchestrator,builder,tester}.md`, and `.spiral/skills/<name>/SKILL.md`. Reimport a ZIP with the same filename to update that saved profile. SPIRAL saves a private copy of the selected documents with each new run. Pi gets the shared guidance and its own role file at startup and reads individual skill files as needed. Importing a profile leaves the work folder untouched. Selected instructions are sent to the models assigned to the run.
 
