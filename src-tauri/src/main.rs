@@ -1,6 +1,7 @@
 mod attachments;
 mod audio;
 mod blender;
+mod dictation;
 mod knowledge;
 mod memory;
 mod metrics;
@@ -89,6 +90,7 @@ struct App {
     gate: Mutex<()>,
     delivery_error: Mutex<Option<String>>,
     openai: Mutex<Option<OpenAi>>,
+    dictation: dictation::Dictation,
 }
 
 fn err(error: impl std::fmt::Display) -> String {
@@ -1286,6 +1288,7 @@ fn main() {
                 gate: Mutex::new(()),
                 delivery_error: Mutex::new(None),
                 openai: Mutex::new(None),
+                dictation: dictation::Dictation::default(),
             });
             let handle = handle.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1320,6 +1323,11 @@ fn main() {
             download_profile_pack_prompt,
             start,
             audio::play_chime,
+            dictation::dictation_options,
+            dictation::download_whisper,
+            dictation::set_dictation_openai_key,
+            dictation::start_dictation,
+            dictation::control_dictation,
             snapshot,
             completion_metrics,
             rate_outcome,
@@ -1430,6 +1438,7 @@ mod tests {
                 gate: Mutex::new(()),
                 delivery_error: Mutex::new(None),
                 openai: Mutex::new(None),
+                dictation: dictation::Dictation::default(),
             };
             let mut run = Run {
                 id: format!("spiral-test-{}", Uuid::new_v4().simple()),

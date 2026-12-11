@@ -28,9 +28,10 @@ button, input, select {
   margin: 0;
   padding: 0;
 }
-.profile-field { display: grid; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.profile-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+#open-pack-prompt { gap: var(--space-2); }
 .profile-field legend { margin-bottom: var(--space-2); padding: 0; font-size: 15px; font-weight: 500; }
-#profile-dropdown { position: relative; }
+#profile-dropdown { position: relative; min-width: 0; }
 #profile-summary {
   display: flex;
   align-items: center;
@@ -43,7 +44,7 @@ button, input, select {
 }
 #profile-summary::-webkit-details-marker { display: none; }
 #profile-summary:hover { background: var(--surface-hover); }
-#profile-summary-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#profile-summary-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-menu {
   position: absolute;
   z-index: 1;
@@ -62,6 +63,68 @@ button, input, select {
 #run-profiles input { flex: none; }
 #profile-empty { color: var(--ink-muted); font-size: 13px; }
 .attachment-button { justify-self: start; min-height: 36px; font-size: 13px; }
+.prompt-tools button { padding-inline: var(--space-3); }
+#dictate, #cancel-dictation, #open-dictation-settings { min-height: 36px; }
+#dictate { position: relative; }
+#dictate[data-active="true"]:enabled { color: var(--danger-ink); }
+.dictation-check { flex: none; color: var(--success-ink); background: var(--success-soft); border-radius: 50%; }
+#dictation-ready-dot {
+  position: absolute;
+  inset-block-end: 5px;
+  inset-inline-end: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.dictation-ready { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--success-ink); font-size: 13px; }
+.dictation-meter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: var(--stroke-hair) solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  color: var(--danger-ink);
+}
+.dictation-meter canvas { flex: 1; min-width: 0; width: 0; height: 32px; }
+#dictation-time { font-size: 12px; font-variant-numeric: tabular-nums; }
+#dictation-status { color: var(--ink-muted); font-size: 12px; overflow-wrap: anywhere; }
+#dictation-status:empty { display: none; }
+#dictation-status[data-error="true"] { color: var(--danger-ink); }
+.prompt-editor { position: relative; }
+#prompt { display: block; }
+#prompt[aria-busy="true"]::placeholder { color: transparent; }
+#prompt[aria-busy="true"]:not(:placeholder-shown) { padding-bottom: var(--space-10); }
+#prompt-skeleton:not([hidden]) {
+  position: absolute;
+  inset: auto var(--space-4) var(--space-2);
+  display: grid;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
+  background: var(--surface);
+  pointer-events: none;
+}
+#prompt:placeholder-shown + #prompt-skeleton { inset-block: var(--space-4) auto; }
+#prompt:not(:placeholder-shown) + #prompt-skeleton span:last-child { display: none; }
+#prompt-skeleton span {
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--line) linear-gradient(100deg, var(--line) 20%, var(--line-strong) 50%, var(--line) 80%);
+  background-size: 220% 100%;
+  animation: prompt-shimmer 1.4s ease-in-out infinite;
+}
+#prompt-skeleton span:nth-child(1) { width: 84%; }
+#prompt-skeleton span:nth-child(2) { width: 64%; }
+#prompt-skeleton span:nth-child(3) { width: 42%; }
+@keyframes prompt-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -120% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #prompt-skeleton span { animation: none; background-image: none; }
+}
 .attachment-label { color: var(--ink-muted); font-size: 13px; }
 #attachment-list { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-1) 0 0; padding: 0; list-style: none; }
 .attachment-thumbnail {
@@ -263,18 +326,24 @@ dialog {
   color: var(--ink);
 }
 dialog::backdrop { background: var(--scrim); }
-#pack-prompt-text { display: block; height: min(47vh, 360px); margin: var(--space-4) 0 var(--space-2); resize: none; }
+#pack-prompt-dialog p { color: var(--ink-muted); font-size: 13px; margin: var(--space-3) 0; }
+#pack-prompt-text { display: block; height: min(27vh, 240px); margin: var(--space-2) 0; resize: vertical; }
+#copy-pack-prompt { gap: var(--space-2); }
 #pack-prompt-status { min-height: 1.5em; }
-#model-form { display: grid; gap: var(--space-4); }
-#model-form fieldset {
+#model-form, .dictation-options { display: grid; gap: var(--space-4); }
+#model-form fieldset, .dictation-options fieldset {
   min-width: 0;
   margin: 0;
   padding: var(--space-2) 0 0;
   border: 0;
   border-top: var(--stroke-hair) solid var(--line);
 }
-#model-form legend { padding: 0 var(--space-2) 0 0; font-weight: 500; }
-#model-form label { font-size: 13px; }
+#model-form legend, .dictation-options legend { padding: 0 var(--space-2) 0 0; font-weight: 500; }
+#model-form label, .dictation-options label { font-size: 13px; }
+.dictation-options p { margin: 0 0 var(--space-2); color: var(--ink-muted); font-size: 13px; }
+#whisper-model { width: 100%; }
+#whisper-model-details { margin-top: var(--space-2); }
+#whisper-download-progress { width: 100%; accent-color: var(--ink); }
 .provider-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
 .provider-actions button { min-height: 36px; font-size: 13px; }
 .provider-status { color: var(--ink-muted); font-size: 13px; overflow-wrap: anywhere; }

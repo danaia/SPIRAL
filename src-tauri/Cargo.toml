@@ -12,11 +12,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 regex = "1"
-tokio = { version = "1", features = ["macros", "process", "time", "sync"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "time", "sync", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 tauri-plugin-dialog = "2"
 zip = { version = "8.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+whisper-rs = "0.16"
+sha2 = "0.10"
+tempfile = "3"
 
 [profile.dev.package.tao]
 # Tao prints a debug message on every unmapped logical key event on Linux.

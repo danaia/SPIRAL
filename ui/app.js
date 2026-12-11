@@ -123,35 +123,40 @@ document.addEventListener("click", event => {
 const packPromptDialog = get("pack-prompt-dialog");
 const packPromptText = get("pack-prompt-text");
 const packPromptStatus = get("pack-prompt-status");
-const downloadPackPrompt = get("download-pack-prompt");
+const copyPackPrompt = get("copy-pack-prompt");
 
 get("open-pack-prompt").addEventListener("click", async () => {
   packPromptStatus.textContent = "";
   packPromptStatus.dataset.error = "false";
   packPromptDialog.showModal();
   if (packPromptText.value) return;
-  downloadPackPrompt.disabled = true;
+  copyPackPrompt.disabled = true;
   try {
     packPromptText.value = await invoke("profile_pack_prompt");
   } catch (error) {
     packPromptStatus.textContent = String(error);
     packPromptStatus.dataset.error = "true";
   } finally {
-    downloadPackPrompt.disabled = false;
+    copyPackPrompt.disabled = !packPromptText.value;
   }
 });
 
-downloadPackPrompt.addEventListener("click", async () => {
-  downloadPackPrompt.disabled = true;
-  packPromptStatus.textContent = "";
+copyPackPrompt.addEventListener("click", async () => {
   packPromptStatus.dataset.error = "false";
   try {
-    if (await invoke("download_profile_pack_prompt")) packPromptStatus.textContent = "Prompt saved.";
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(packPromptText.value);
+    } else {
+      packPromptText.focus();
+      packPromptText.select();
+      if (!document.execCommand("copy")) throw new Error("Copy failed. Select the prompt and copy it manually.");
+      packPromptText.setSelectionRange(0, 0);
+      copyPackPrompt.focus();
+    }
+    packPromptStatus.textContent = "Prompt copied.";
   } catch (error) {
     packPromptStatus.textContent = String(error);
     packPromptStatus.dataset.error = "true";
-  } finally {
-    downloadPackPrompt.disabled = false;
   }
 });
 
@@ -212,7 +217,8 @@ function notice(message, error = false) {
 
 function controls() {
   for (const id of ["folder", "choose-folder", "blender-mcp"]) get(id).disabled = busy || active;
-  for (const id of ["open-models", "prompt", "submit-prompt", "attach-images"]) get(id).disabled = busy;
+  for (const id of ["open-models", "prompt", "attach-images"]) get(id).disabled = busy;
+  renderDictationControls(busy);
   for (const id of ["stop", "attach"]) get(id).disabled = busy || !active;
   get("prompt-label").textContent = active ? `Message to ${tabs[role].textContent}` : "Task";
   get("prompt").placeholder = active ? "Write a follow-up…" : "Describe the task for the agents…";
@@ -452,6 +458,7 @@ get("choose-folder").addEventListener("click", () => action(async () => {
 get("import-profiles").addEventListener("click", () => action(async () => {
   const imported = await invoke("import_profiles");
   if (!imported.length) return;
+  packPromptDialog.close();
   for (const profile of imported) {
     const index = profiles.findIndex(item => item.id === profile.id);
     if (index === -1) profiles.push(profile);
@@ -464,6 +471,7 @@ get("import-profiles").addEventListener("click", () => action(async () => {
 
 get("setup").addEventListener("submit", event => {
   event.preventDefault();
+  if (dictationSession || busy) return;
   const prompt = get("prompt");
   const message = prompt.value.trim();
   if (!message) {
@@ -496,6 +504,7 @@ get("setup").addEventListener("submit", event => {
       notice("Task queued for Orchestrator.");
     }
     prompt.value = "";
+    showDictationStatus("");
     clearDraftImages();
     showCompletion(null);
   });

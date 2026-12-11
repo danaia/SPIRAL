@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="pebble-tokens.css">
   <link rel="stylesheet" href="style.css">
   <script src="terminal.js" defer></script>
+  <script src="dictation.js" defer></script>
   <script src="app.js" defer></script>
   <script src="attachments.js" defer></script>
 </head>
@@ -41,8 +42,10 @@
           </div>
         </details>
         <div class="actions">
-          <button id="import-profiles" type="button">Import ZIPs…</button>
-          <button id="open-pack-prompt" type="button" aria-haspopup="dialog">Pack prompt</button>
+          <button id="open-pack-prompt" type="button" aria-haspopup="dialog">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+            Skills Pack
+          </button>
         </div>
       </fieldset>
       <label class="run-option">
@@ -51,12 +54,45 @@
       </label>
       <div class="prompt-field">
         <label for="prompt" id="prompt-label">Task</label>
-        <textarea id="prompt" placeholder="Describe the task for the agents…" required maxlength="12000"></textarea>
+        <div class="prompt-editor">
+          <textarea id="prompt" placeholder="Describe the task for the agents…" required maxlength="12000"></textarea>
+          <div id="prompt-skeleton" aria-hidden="true" hidden>
+            <span></span>
+            <span></span>
+            <span></span>
+          </div>
+        </div>
+        <div id="dictation-meter" class="dictation-meter" aria-hidden="true" hidden>
+          <canvas id="dictation-waveform" width="280" height="32"></canvas>
+          <span id="dictation-time">0:00</span>
+        </div>
+        <div class="actions prompt-tools">
+          <button id="dictate" type="button" aria-label="Dictate" title="Dictate">
+            <svg id="dictate-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+              <rect x="9" y="2" width="6" height="13" rx="3"/>
+              <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/>
+            </svg>
+            <svg id="dictate-stop-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden>
+              <rect x="5" y="5" width="14" height="14" rx="2"/>
+            </svg>
+            <span id="dictation-ready-dot" aria-hidden="true" hidden></span>
+          </button>
+          <button id="cancel-dictation" type="button" aria-label="Discard recording" title="Discard recording" hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+          <button id="attach-images" class="attachment-button" type="button">Attach images…</button>
+          <button id="open-dictation-settings" type="button" aria-haspopup="dialog" aria-label="Dictation settings" title="Dictation settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 7h4m4 0h8M4 17h8m4 0h4"/>
+              <circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/>
+            </svg>
+          </button>
+        </div>
+        <div id="dictation-status" role="status"></div>
         <div id="attachment-strip" class="attachment-strip" hidden>
           <span id="attachment-label" class="attachment-label"></span>
           <ul id="attachment-list" aria-labelledby="attachment-label"></ul>
         </div>
-        <button id="attach-images" class="attachment-button" type="button">Attach images…</button>
         <input id="image-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
       </div>
       <button class="primary" id="submit-prompt" type="submit">Start run</button>
@@ -98,13 +134,62 @@
       </div>
     </section>
   </main>
+  <dialog id="dictation-dialog" aria-labelledby="dictation-title">
+    <div class="dictation-options">
+      <h2 id="dictation-title">Dictation settings</h2>
+      <fieldset>
+        <legend>Local Whisper</legend>
+        <p>English dictation runs offline on this device.</p>
+        <label for="whisper-model">Whisper model</label>
+        <span class="select-control"><select id="whisper-model" disabled></select></span>
+        <p id="whisper-model-details"></p>
+        <div class="provider-actions">
+          <button id="use-local-dictation" type="button" disabled>Download model</button>
+          <span id="whisper-ready" class="dictation-ready" role="status" hidden>
+            <svg class="dictation-check" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4 8 2.5 2.5L12 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span id="whisper-ready-text"></span>
+          </span>
+          <progress id="whisper-download-progress" aria-label="Whisper model download progress" max="100" hidden></progress>
+          <span id="whisper-download-status" class="provider-status" role="status"></span>
+        </div>
+      </fieldset>
+      <form id="dictation-openai-form">
+        <fieldset>
+          <legend>OpenAI</legend>
+          <p>Audio is sent to OpenAI for transcription. Enter a project API key or use an existing connection.</p>
+          <label>OpenAI project API key<input id="dictation-openai-key" type="password" autocomplete="off" spellcheck="false"></label>
+          <div class="provider-actions">
+            <button id="use-openai-dictation" type="submit" disabled>Use OpenAI</button>
+            <span id="dictation-openai-ready" class="dictation-ready" role="status" hidden>
+              <svg class="dictation-check" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="m4 8 2.5 2.5L12 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span id="dictation-openai-ready-text"></span>
+            </span>
+            <span id="dictation-openai-status" class="provider-status" role="status"></span>
+          </div>
+        </fieldset>
+      </form>
+      <form method="dialog" class="actions model-footer">
+        <button id="close-dictation-settings" type="submit">Close</button>
+      </form>
+    </div>
+  </dialog>
   <dialog id="pack-prompt-dialog" aria-labelledby="pack-prompt-title">
-    <h2 id="pack-prompt-title">Profile pack prompt</h2>
-    <textarea id="pack-prompt-text" aria-label="Profile pack generation prompt" readonly spellcheck="false"></textarea>
+    <h2 id="pack-prompt-title">Create a skills pack</h2>
+    <p>Copy the prompt into an LLM such as ChatGPT or Claude and describe what you want your agents to do. Import the ZIP it creates to add the pack to your Run profiles list.</p>
+    <label for="pack-prompt-text">Prompt template</label>
+    <textarea id="pack-prompt-text" readonly spellcheck="false"></textarea>
     <div id="pack-prompt-status" class="provider-status" role="status"></div>
     <form method="dialog" class="actions model-footer">
       <button type="submit">Close</button>
-      <button id="download-pack-prompt" type="button" class="primary">Download Markdown…</button>
+      <button id="copy-pack-prompt" type="button" disabled>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+        Copy prompt
+      </button>
+      <button id="import-profiles" type="button" class="primary">Upload ZIP…</button>
     </form>
   </dialog>
   <dialog id="model-dialog" aria-labelledby="model-title">
