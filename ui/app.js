@@ -531,3 +531,38 @@ document.addEventListener("DOMContentLoaded", () => {
     setInterval(refresh, 850);
   }
 });
+
+const historyDialog = get("history-dialog");
+get("open-history").addEventListener("click", async () => {
+  historyDialog.showModal();
+  const list = get("history-list");
+  const status = get("history-status");
+  list.replaceChildren();
+  status.textContent = "Loading history…";
+  try {
+    const entries = await invoke("history", { folder: get("folder").value });
+    status.textContent = entries.length ? "" : "No history found for this work folder.";
+    for (const entry of entries) {
+      const item = document.createElement("details");
+      const heading = document.createElement("summary");
+      const title = document.createElement("strong");
+      title.textContent = entry.prompt.length > 120 ? entry.prompt.slice(0, 120) + "…" : entry.prompt;
+      const date = document.createElement("span");
+      date.textContent = `${new Date(Number(entry.timestamp)).toLocaleString()} · ${entry.recipient}`;
+      const label = document.createElement("span");
+      label.className = "history-label";
+      label.append(title, date);
+      const chevron = document.createElement("span");
+      chevron.className = "history-chevron";
+      chevron.setAttribute("aria-hidden", "true");
+      heading.append(label, chevron);
+      const prompt = document.createElement("p");
+      prompt.textContent = entry.prompt;
+      const outcome = document.createElement("p");
+      outcome.textContent = entry.outcome ? `Later tester report (assignment may differ): ${entry.outcome}` : `No tester report · ${entry.status === "sent" ? "sent" : entry.status}`;
+      item.append(heading, prompt, outcome);
+      list.append(item);
+    }
+  } catch (error) { status.textContent = String(error); }
+});
+get("close-history").addEventListener("click", () => historyDialog.close());
