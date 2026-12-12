@@ -43,9 +43,7 @@ New runs use the local model's advertised context limit and compact before filli
 
 ## Run profiles
 
-**General Programming** uses SPIRAL’s standard workflow without profile-specific instructions, roles, or skills. **Vue 3 / Pinia / Flask / Bun** includes role guidance and skills for Vue clients and Flask APIs. [Vue 3 / Pinia / Flask / Bun pack](docs/SPIRAL-Qwen-Vue3-Pinia-Flask-Bun-Pack.zip)
-
-Use the searchable **Run profiles** dropdown in Run setup to select any combination of profiles. Open **Skills Pack** to copy the generation prompt or use **Import ZIP…** to add a trusted pack. During a run, the dropdown shows the current run’s profiles and lets you prepare the selection for the next run. Imported packs are selected automatically. SPIRAL remembers the library and your selection. Leave all profiles unchecked for a general run. [Profile pack prompt](docs/profile-pack-prompt.md)
+Open **Skills** in Run setup to select one pack for the session, import or delete packs, or copy a prompt for creating one. Imported packs are selected automatically. Leave all packs unselected for a general run. Changes during a run apply to the next run; the current run keeps its snapshot. [Profile pack prompt](docs/profile-pack-prompt.md)
 
 A ZIP needs a nonempty UTF-8 `AGENTS.md` at its root. It can also include `.spiral/HANDOFF.md`, `.spiral/MVP-ACCEPTANCE.md`, `.spiral/SKILLS.md`, `.spiral/roles/{orchestrator,builder,tester}.md`, and `.spiral/skills/<name>/SKILL.md`. Reimport a ZIP with the same filename to update that saved profile. SPIRAL saves a private copy of the selected documents with each new run. Pi gets the shared guidance and its own role file at startup and reads individual skill files as needed. Importing a profile leaves the work folder untouched. Selected instructions are sent to the models assigned to the run.
 

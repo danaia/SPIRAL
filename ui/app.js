@@ -36,98 +36,95 @@ let profiles = [];
 let runProfiles = [];
 let renderedProfiles;
 let selectedProfiles = new Set();
-const profileDropdown = get("profile-dropdown");
-const profileSummary = get("profile-summary");
 const profileSummaryLabel = get("profile-summary-label");
 const profileLegend = get("profile-legend");
 const activeProfileSummary = get("active-profile-summary");
 const profileSearch = get("filter-profiles");
 const profileList = get("run-profiles");
 const importProfilesButton = get("import-profiles");
-try {
-  const saved = JSON.parse(localStorage.getItem("spiral-run-profiles"));
-  if (Array.isArray(saved)) selectedProfiles = new Set(saved.filter(id => typeof id === "string"));
-} catch {
-  // An invalid stored selection can be set again in Run profiles.
-}
 
-function saveProfiles() {
-  localStorage.setItem("spiral-run-profiles", JSON.stringify([...selectedProfiles]));
-}
-
+function saveProfiles() {} // Selection belongs to this application session.
+const skillsPageSize = 10;
+let skillsPage = 0;
 function filterProfiles() {
   const query = profileSearch.value.trim().toLowerCase();
-  let matches = 0;
-  for (const label of profileList.children) {
-    const match = label.textContent.toLowerCase().includes(query);
-    label.hidden = !match;
-    if (match) matches++;
-  }
-  const empty = get("profile-empty");
-  empty.hidden = matches > 0;
-  empty.textContent = query ? "No matching profiles" : "No profiles available";
+  const rows = [...profileList.children];
+  const filtered = rows.filter(row => row.textContent.toLowerCase().includes(query));
+  const matches = filtered.length;
+  const pages = Math.max(1, Math.ceil(matches / skillsPageSize));
+  skillsPage = Math.min(skillsPage, pages - 1);
+  const start = skillsPage * skillsPageSize;
+  const visible = new Set(filtered.slice(start, start + skillsPageSize));
+  for (const row of rows) row.hidden = !visible.has(row);
+  const caption = matches ? `Page ${skillsPage + 1} of ${pages}` : "0 results";
+  if (get("skills-page").textContent !== caption) get("skills-page").textContent = caption;
+  get("skills-prev").disabled = skillsPage === 0;
+  get("skills-next").disabled = skillsPage + 1 >= pages;
+  get("profile-empty").hidden = matches > 0;
+  get("profile-empty").textContent = query ? "No matching skills" : "No skills available";
 }
-
 function renderProfiles() {
   const key = JSON.stringify(profiles);
   if (renderedProfiles !== key) {
     renderedProfiles = key;
-    profileList.replaceChildren(...profiles.map(({ id, name }) => {
+    profileList.replaceChildren(...profiles.filter(p => p.id !== "general-programming").map(({ id, name }) => {
+      const row = document.createElement("div");
+      row.className = "skill-row";
       const label = document.createElement("label");
-      const input = document.createElement("input");
-      input.type = "checkbox";
-      input.value = id;
       label.className = "run-option";
-      label.append(input, name);
-      input.addEventListener("change", () => {
-        if (input.checked) selectedProfiles.add(id);
-        else selectedProfiles.delete(id);
-        saveProfiles();
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "skill";
+      input.value = id;
+      input.addEventListener("change", () => { selectedProfiles = new Set([id]); renderProfiles(); });
+      label.append(input, document.createTextNode(name));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "skill-icon";
+      remove.title = "Delete " + name;
+      remove.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M9 6V3h6v3M7 6l1 15h8l1-15M10 10v7m4-7v7"/></svg>';
+      remove.setAttribute("aria-label", `Delete ${name}`);
+      remove.addEventListener("click", () => action(async () => {
+        if (!confirm(`Delete ${name} from Skills?`)) return;
+        await invoke("delete_profile", { id });
+        profiles = profiles.filter(profile => profile.id !== id);
+        selectedProfiles.delete(id);
         renderProfiles();
-      });
-      return label;
+      }));
+      row.append(label, remove);
+      return row;
     }));
-    filterProfiles();
   }
+  filterProfiles();
   for (const input of profileList.querySelectorAll("input")) {
     input.checked = selectedProfiles.has(input.value);
     input.disabled = busy;
   }
-  const selected = profiles.filter(({ id }) => selectedProfiles.has(id));
-  let summary = "Select profiles";
-  if (selected.length === 1) summary = selected[0].name;
-  else if (selected.length > 1) summary = `${selected.length} selected`;
-  if (profileSummaryLabel.textContent !== summary) profileSummaryLabel.textContent = summary;
-  profileSummaryLabel.title = selected.length === 1 ? summary : "";
-  const legend = active ? "Next run profiles" : "Run profiles";
-  if (profileLegend.textContent !== legend) profileLegend.textContent = legend;
+  const selected = profiles.find(({ id }) => selectedProfiles.has(id));
+  profileSummaryLabel.textContent = selected?.name ?? "No skills selected";
+  profileLegend.textContent = active ? "Next run profiles" : "Run profiles";
   activeProfileSummary.hidden = !active;
-  if (active) {
-    const names = runProfiles.map(profile => profile.name).join(", ");
-    const current = names ? `Active run · ${names}` : "Active run · No profiles selected";
-    if (activeProfileSummary.textContent !== current) activeProfileSummary.textContent = current;
-  }
+  if (active) activeProfileSummary.textContent = `Active run · ${runProfiles.map(p => p.name).join(", ") || "No skills selected"}`;
+  get("clear-skill").disabled = busy || !selected;
   importProfilesButton.disabled = busy;
 }
-
-profileSearch.addEventListener("input", filterProfiles);
-profileDropdown.addEventListener("toggle", () => {
-  if (profileDropdown.open) profileSearch.focus();
-  else if (profileSearch.value) {
-    profileSearch.value = "";
-    filterProfiles();
-  }
-});
-profileDropdown.addEventListener("keydown", event => {
-  if (event.key === "Enter" && event.target === profileSearch) event.preventDefault();
-  if (event.key === "Escape" && profileDropdown.open) {
-    profileDropdown.open = false;
-    profileSummary.focus();
-  }
-});
-document.addEventListener("click", event => {
-  if (profileDropdown.open && !profileDropdown.contains(event.target)) profileDropdown.open = false;
-});
+function showSkillsPage(page) {
+  skillsPage = page;
+  filterProfiles();
+  profileList.parentElement.scrollTop = 0;
+}
+profileSearch.addEventListener("input", () => showSkillsPage(0));
+get("skills-prev").addEventListener("click", () => showSkillsPage(skillsPage - 1));
+get("skills-next").addEventListener("click", () => showSkillsPage(skillsPage + 1));
+get("clear-skill").addEventListener("click", () => { selectedProfiles.clear(); renderProfiles(); });
+for (const name of ["manage", "create"]) {
+  get(`skills-${name}-tab`).addEventListener("click", () => {
+    for (const tab of ["manage", "create"]) {
+      get(`skills-${tab}-tab`).setAttribute("aria-selected", String(tab === name));
+      get(`skills-${tab}`).hidden = tab !== name;
+    }
+  });
+}
 
 const packPromptDialog = get("pack-prompt-dialog");
 const packPromptText = get("pack-prompt-text");
@@ -177,7 +174,12 @@ function chime(event) {
   void invoke("play_chime", { event }).catch(() => {});
 }
 
-function showCompletion(completion) {
+let launchRunId;
+get("launch-project").addEventListener("click", () => action(() => invoke("launch_project", {
+  runId: launchRunId, completion: visibleCompletion
+})));
+function showCompletion(completion, launchReady = false) {
+  get("launch-project").hidden = !completion || !launchReady;
   get("run-complete").hidden = !completion;
   get("outcome-feedback").hidden = !completion;
   if (completionSeen && completion && completion !== lastCompletion) {
@@ -366,6 +368,15 @@ get("model-form").addEventListener("submit", event => {
   notice(active ? "Model choices saved for the next run." : "Model choices saved.");
 });
 
+function updateRoleActivity(snapshot) {
+  for (const [index, tab] of tabs.entries()) {
+    const agent = snapshot?.agents?.find(item => item.pane_id === snapshot.run.panes[index]);
+    const working = (agent?.state ?? agent?.agent_status) === "working";
+    tab.toggleAttribute("data-working", working);
+    tab.setAttribute("aria-label", working ? tab.textContent + ", working" : tab.textContent);
+  }
+}
+
 async function refresh() {
   if (refreshing || busy || !window.__TAURI__) return;
   refreshing = true;
@@ -374,12 +385,14 @@ async function refresh() {
   try {
     const snapshot = await invoke("snapshot", { role: selected });
     if (requestedVersion !== actionVersion) return;
+    updateRoleActivity(snapshot);
     active = Boolean(snapshot);
     runProfiles = snapshot?.run.profiles ?? [];
     controls();
     if (selected !== role) return;
     void restoreSentImages(snapshot?.images);
-    showCompletion(snapshot?.completion);
+    launchRunId = snapshot?.run.id;
+    showCompletion(snapshot?.completion, snapshot?.launch_ready);
     for (const [id, accepted] of [["accept-outcome", true], ["reject-outcome", false]]) {
       get(id).setAttribute("aria-pressed", String(snapshot?.feedback === accepted));
       get(id).disabled = snapshot?.feedback === accepted;
@@ -414,7 +427,10 @@ async function refresh() {
     }
     lastError = snapshot?.error;
   } catch (error) {
-    if (requestedVersion === actionVersion) notice(String(error), true);
+    if (requestedVersion === actionVersion) {
+      updateRoleActivity(null);
+      notice(String(error), true);
+    }
   } finally {
     refreshing = false;
   }
@@ -475,15 +491,15 @@ async function importProfiles() {
     return;
   }
   if (!imported.length) return;
-  if (packPromptDialog.open) packPromptDialog.close();
   for (const profile of imported) {
     const index = profiles.findIndex(item => item.id === profile.id);
     if (index === -1) profiles.push(profile);
     else profiles[index] = profile;
-    selectedProfiles.add(profile.id);
+    selectedProfiles = new Set([profile.id]);
   }
   saveProfiles();
-  notice("Profiles imported and selected.");
+  renderProfiles();
+  notice("Skills imported; the last imported pack is selected.");
 }
 
 importProfilesButton.addEventListener("click", () => action(importProfiles));
@@ -559,7 +575,8 @@ get("open-history").addEventListener("click", async () => {
   list.replaceChildren();
   status.textContent = "Loading history…";
   try {
-    const entries = await invoke("history", { folder: get("folder").value });
+    const folder = get("folder").value;
+    const entries = await invoke("history", { folder });
     status.textContent = entries.length ? "" : "No history found for this work folder.";
     for (const entry of entries) {
       const item = document.createElement("details");
@@ -580,6 +597,22 @@ get("open-history").addEventListener("click", async () => {
       const outcome = document.createElement("p");
       outcome.textContent = entry.outcome ? `Later tester report (assignment may differ): ${entry.outcome}` : `No tester report · ${entry.status === "sent" ? "sent" : entry.status}`;
       item.append(heading, prompt, outcome);
+      const revert = document.createElement("button");
+      revert.type = "button";
+      revert.textContent = entry.checkpoint ? "Revert to this point" : "No saved checkpoint";
+      revert.disabled = !entry.checkpoint;
+      revert.addEventListener("click", async () => {
+        if (!confirm("Restore the project files saved at this point? This stops the active run and removes later file changes.")) return;
+        list.inert = true;
+        status.textContent = "Restoring project…";
+        try {
+          await invoke("revert_history", { folder, checkpoint: entry.checkpoint });
+          status.textContent = "Project restored.";
+          await refresh();
+        } catch (error) { status.textContent = String(error); }
+        finally { list.inert = false; }
+      });
+      item.append(revert);
       list.append(item);
     }
   } catch (error) { status.textContent = String(error); }

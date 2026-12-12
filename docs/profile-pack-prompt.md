@@ -1,6 +1,6 @@
 # Prompt for generating a SPIRAL profile pack
 
-Create a ZIP file that I can import through **Run profiles → Skills Pack** in SPIRAL. Ask me for the project type, expected tools, and required acceptance checks only if they are missing from my brief.
+Create a ZIP file that I can import through **Run profiles → Skills → Manage** in SPIRAL. Ask me for the project type, expected tools, and required acceptance checks only if they are missing from my brief.
 
 Use a descriptive ZIP filename. Put the following UTF-8 Markdown files directly at the ZIP root, with no enclosing folder:
 
@@ -18,3 +18,5 @@ Use SPIRAL's existing roles and tools. The Orchestrator assigns the task to the 
 Keep the archive at or below 2 MiB and 256 entries, each document at or below 16 KiB, and the total Markdown at or below 128 KiB. Combined shared and role instructions must fit within SPIRAL's 32 KiB limit per role, including headings and document paths. Use relative ZIP paths and include only the documented Markdown files. Omit symlinks, credentials, scripts, binaries, and generated build output.
 
 Check that `AGENTS.md` is present at the root and nonempty, then return the actual ZIP file with a short list of its contents.
+
+Include this project completion requirement in AGENTS.md: The builder must finish each project by creating or updating a project-root start.sh that launches the finished project from its work folder using Bash. Preserve existing launcher behavior. The tester must verify the script starts the project before reporting success, and the orchestrator must include this check in the acceptance criteria.
