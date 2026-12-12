@@ -4,9 +4,10 @@ SPIRAL is a standalone Linux desktop console for delegating a local coding task 
 
 ## Run locally
 
-Install Rust, the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/), [Pi Dev](https://pi.dev/), and [Herdr](https://herdr.dev/). Building from source also requires CMake, a C++ compiler, and libclang for the bundled Whisper runtime. The app discovers `pi` and `herdr` on its executable search path. Connect to the tailnet before starting a run.
+Install Rust, Node.js with npm, the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/), [Pi Dev](https://pi.dev/), and [Herdr](https://herdr.dev/). Building from source also requires CMake, a C++ compiler, and libclang for the bundled Whisper runtime. The app discovers `pi` and `herdr` on its executable search path. Connect to the tailnet before starting a run.
 
 ```sh
+npm ci
 ./start.sh
 ```
 
@@ -18,13 +19,15 @@ npm install --prefix "${XDG_DATA_HOME:-$HOME/.local/share}/spiral-runtime" --sav
 
 ## Package for Ubuntu
 
-With the Tauri CLI installed, run `cargo tauri build -- --locked` from the project root. The `.deb` is written to `src-tauri/target/release/bundle/deb/`. Install it with your package manager, then open **SPIRAL** from the app menu. The installed app embeds the interface and uses the available Pi and Herdr runtimes.
+With the Tauri CLI installed, run `npm ci` and then `cargo tauri build -- --locked` from the project root. The `.deb` is written to `src-tauri/target/release/bundle/deb/`. Install it with your package manager, then open **SPIRAL** from the app menu. The installed app embeds the interface and uses the available Pi and Herdr runtimes.
 
-For a standalone executable, run `cargo build --release --locked --manifest-path src-tauri/Cargo.toml`. The executable is at `src-tauri/target/release/spiral`.
+For a standalone executable, run `npm ci`, `npm run build`, and `cargo build --release --locked --manifest-path src-tauri/Cargo.toml`. The executable is at `src-tauri/target/release/spiral`.
 
 Choose a trusted **Work folder**, enter a brief, then select **Start run**. All three agents work in that folder, and SPIRAL remembers the folder for the next run. The orchestrator delegates to the builder, the builder hands off to the tester, and the tester reports back. Select a role to see its terminal output or queue a follow-up. **Open Herdr** attaches an interactive terminal for prompts that need direct input. **Stop run** stops the current named Herdr server.
 
 Each run uses a private Pi profile and a disk-backed handoff queue. The orchestrator and builder start together, and the tester starts on its first assignment. Pi runs with thinking off and skips the follow-up model call after a standalone handoff. Handoffs go to the intended role when it is idle or done. Herdr sessions survive closing SPIRAL, and queued handoffs resume when SPIRAL reopens. This version tracks one active run and uses terminal evidence from the tester for review. Agents run as the desktop user and can write to the chosen project.
+
+Open **Code workspace** beside **History** to browse the current work folder and edit its text files in Monaco. Use **Save** or **Ctrl+S** to write edits to disk. The file tree and open file refresh as agents or other tools update the folder. If a file changes on disk while you have unsaved edits, the editor keeps your draft and offers **Reload from disk** to load the new version.
 
 The [ANGI source review](docs/angie-agent-reverse-engineering.md) describes the reference workflow and its additional verification machinery.
 
@@ -42,7 +45,7 @@ New runs use the local model's advertised context limit and compact before filli
 
 **General Programming** uses SPIRAL’s standard workflow without profile-specific instructions, roles, or skills. **Vue 3 / Pinia / Flask / Bun** includes role guidance and skills for Vue clients and Flask APIs. [Vue 3 / Pinia / Flask / Bun pack](docs/SPIRAL-Qwen-Vue3-Pinia-Flask-Bun-Pack.zip)
 
-Use the searchable **Run profiles** dropdown in Run setup to select any combination of profiles. Open **Skills Pack** to copy a generation prompt and upload trusted ZIPs. Imported packs are selected for the next run. SPIRAL remembers the library and your selection. Leave all profiles unchecked for a general run. [Profile pack prompt](docs/profile-pack-prompt.md)
+Use the searchable **Run profiles** dropdown in Run setup to select any combination of profiles. Open **Skills Pack** to copy the generation prompt or use **Import ZIP…** to add a trusted pack. During a run, the dropdown shows the current run’s profiles and lets you prepare the selection for the next run. Imported packs are selected automatically. SPIRAL remembers the library and your selection. Leave all profiles unchecked for a general run. [Profile pack prompt](docs/profile-pack-prompt.md)
 
 A ZIP needs a nonempty UTF-8 `AGENTS.md` at its root. It can also include `.spiral/HANDOFF.md`, `.spiral/MVP-ACCEPTANCE.md`, `.spiral/SKILLS.md`, `.spiral/roles/{orchestrator,builder,tester}.md`, and `.spiral/skills/<name>/SKILL.md`. Reimport a ZIP with the same filename to update that saved profile. SPIRAL saves a private copy of the selected documents with each new run. Pi gets the shared guidance and its own role file at startup and reads individual skill files as needed. Importing a profile leaves the work folder untouched. Selected instructions are sent to the models assigned to the run.
 
@@ -55,5 +58,7 @@ Attach up to four PNG, JPEG, or WebP images per prompt using **Attach images…*
 ## Outcome learning
 
 SPIRAL builds a local knowledge graph for each work folder from delivered handoffs. Task concepts link to builder approaches and tester outcomes. A linked verification adds positive reward, and a tester request for repair adds negative reward. After verification, choose **Worked** or **Didn’t work** to rate the result. Your rating replaces the automatic reward with a stronger signal. You can change it while that completion is current.
+
+Select the brain icon beside **Models** to open **Project memory**. The drawer shows recent outcomes first for the active run’s work folder, or the folder selected in Run setup when no run is active. Expand an outcome to read its task and tester evidence. New outcomes and ratings appear while the drawer is open.
 
 For each new brief or follow-up, SPIRAL ranks related approaches using term overlap and accumulated signed rewards. The receiving role sees up to one successful example and one failure with their reported evidence. The graph uses existing run history and saved feedback, so earlier runs with project metadata participate automatically. Learning happens locally. Retrieved excerpts accompany the prompt to its selected model.

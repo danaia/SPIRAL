@@ -20,6 +20,7 @@ zip = { version = "8.5.1", default-features = false, features = ["deflate-flate2
 whisper-rs = "0.16"
 sha2 = "0.10"
 tempfile = "3"
+rustix = { version = "1", features = ["fs"] }
 
 [profile.dev.package.tao]
 # Tao prints a debug message on every unmapped logical key event on Linux.

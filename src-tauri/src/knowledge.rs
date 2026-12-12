@@ -1,5 +1,6 @@
 //! Project-local context → approach → outcome graph, projected from durable sent mail.
-use crate::{memory::clean, Mail};
+use crate::{err, memory::clean, Mail, Result};
+use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -38,12 +39,41 @@ fn concepts(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Verified,
+    RepairRequested,
+    UserConfirmed,
+    UserRejected,
+}
+
+impl Outcome {
+    fn reward(self) -> i32 {
+        match self {
+            Self::Verified => 1,
+            Self::RepairRequested => -1,
+            Self::UserConfirmed => 3,
+            Self::UserRejected => -3,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Activity {
+    run: String,
+    report: String,
+    timestamp: Option<u64>,
+    task: String,
+    approach: String,
+    evidence: String,
+    outcome: Outcome,
+}
+
 struct Observation {
     context: BTreeSet<String>,
     actions: BTreeSet<String>,
-    approach: String,
-    evidence: String,
-    reward: i32,
+    activity: Activity,
 }
 
 #[derive(Default)]
@@ -54,8 +84,8 @@ struct Graph {
 }
 
 impl Graph {
-    fn learn(&mut self, task: &str, approach: &str, evidence: &str, reward: i32) {
-        let context = concepts(task);
+    fn learn(&mut self, activity: Activity) {
+        let context = concepts(&activity.task);
         for term in &context {
             self.by_concept
                 .entry(term.clone())
@@ -64,10 +94,8 @@ impl Graph {
         }
         self.observations.push(Observation {
             context,
-            actions: concepts(approach),
-            approach: approach.into(),
-            evidence: evidence.into(),
-            reward,
+            actions: concepts(&activity.approach),
+            activity,
         });
     }
 
@@ -90,7 +118,7 @@ impl Graph {
             }
             let similarity =
                 overlap as f64 / (example.context.len() + terms.len() - overlap) as f64;
-            let weighted_reward = similarity * f64::from(example.reward);
+            let weighted_reward = similarity * f64::from(example.activity.outcome.reward());
             for action in &example.actions {
                 let (sum, weight) = rewards.entry(action).or_insert((0.0, 0.0));
                 *sum += weighted_reward;
@@ -109,14 +137,14 @@ impl Graph {
                 })
                 .sum::<f64>()
                 / example.actions.len() as f64;
-            *score *= 1.0 + value * f64::from(example.reward.signum());
+            *score *= 1.0 + value * f64::from(example.activity.outcome.reward().signum());
         }
         candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut lines = Vec::new();
         for positive in [true, false] {
             if let Some((_, example)) = candidates
                 .iter()
-                .find(|(_, ex)| (ex.reward > 0) == positive)
+                .find(|(_, ex)| (ex.activity.outcome.reward() > 0) == positive)
             {
                 let label = if positive {
                     "Previously successful"
@@ -125,7 +153,7 @@ impl Graph {
                 };
                 lines.push(format!(
                     "{label}: {}\nOutcome: {}",
-                    example.approach, example.evidence
+                    example.activity.approach, example.activity.evidence
                 ));
             }
         }
@@ -138,6 +166,9 @@ pub fn feedback(directory: &Path, report: &str) -> Option<bool> {
 }
 
 fn observe_run(graph: &mut Graph, directory: &Path) {
+    let Some(run) = directory.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
     let Ok(entries) = fs::read_dir(directory.join("mail")) else {
         return;
     };
@@ -176,18 +207,18 @@ fn observe_run(graph: &mut Graph, directory: &Path) {
                 };
                 let verified = recipient == "orchestrator"
                     && mail.verified_assignment.as_deref() == Some(&assigned);
-                let reward = if verified {
+                let outcome = if verified {
                     match feedback(directory, id) {
-                        Some(true) => 3,
-                        Some(false) => -3,
-                        None => 1,
+                        Some(true) => Outcome::UserConfirmed,
+                        Some(false) => Outcome::UserRejected,
+                        None => Outcome::Verified,
                     }
                 } else if recipient == "builder" {
-                    -1
+                    Outcome::RepairRequested
                 } else {
                     continue;
                 };
-                let evidence = if verified && reward < 0 {
+                let evidence = if matches!(outcome, Outcome::UserRejected) {
                     format!(
                         "User rejected the tester's report: {}",
                         clean(&mail.message, 300)
@@ -195,19 +226,25 @@ fn observe_run(graph: &mut Graph, directory: &Path) {
                 } else {
                     clean(&mail.message, 300)
                 };
-                graph.learn(&task, &approach, &evidence, reward);
+                graph.learn(Activity {
+                    run: run.into(),
+                    report: id.into(),
+                    timestamp: id.split('-').next().and_then(|part| part.parse().ok()),
+                    task: task.clone(),
+                    approach,
+                    evidence,
+                    outcome,
+                });
             }
             _ => {}
         }
     }
 }
 
-pub fn recall(root: &Path, project: &Path, query: &str) -> String {
+fn load_graph(root: &Path, project: &Path) -> Result<Graph> {
     let mut graph = Graph::default();
-    let Ok(entries) = fs::read_dir(root) else {
-        return String::new();
-    };
-    let mut runs: Vec<_> = entries
+    let mut runs: Vec<_> = fs::read_dir(root)
+        .map_err(err)?
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("spiral-"))
         .map(|e| e.path())
@@ -222,7 +259,22 @@ pub fn recall(root: &Path, project: &Path, query: &str) -> String {
             observe_run(&mut graph, &run);
         }
     }
-    graph.recall(query)
+    Ok(graph)
+}
+
+pub fn recall(root: &Path, project: &Path, query: &str) -> String {
+    load_graph(root, project).map_or_else(|_| String::new(), |graph| graph.recall(query))
+}
+
+pub fn project_activity(root: &Path, project: &Path) -> Result<Vec<Activity>> {
+    let mut activity: Vec<_> = load_graph(root, project)?
+        .observations
+        .into_iter()
+        .rev()
+        .map(|observation| observation.activity)
+        .collect();
+    activity.sort_by_key(|entry| std::cmp::Reverse(entry.timestamp));
+    Ok(activity)
 }
 
 #[cfg(test)]
@@ -242,24 +294,57 @@ mod tests {
             &json!({"project":"/engine","brief":"resize window"}),
         )
         .unwrap();
+        let other_run = root.join("spiral-other");
+        private_dir(&other_run.join("mail")).unwrap();
+        save(
+            &other_run.join("run-memory.json"),
+            &json!({"project":"/other","brief":"private task"}),
+        )
+        .unwrap();
         for (id, sender, recipient, message, link) in [
-            ("1", "user", "orchestrator", "resize swapchain", None),
+            (
+                "1",
+                "user",
+                "orchestrator",
+                "resize swapchain token=private-value",
+                None,
+            ),
             ("2", "builder", "tester", "reuse framebuffer", None),
             ("3", "tester", "builder", "stale extent after resize", None),
             ("4", "builder", "tester", "recreate framebuffer", None),
             ("5", "tester", "orchestrator", "resize passed", Some("4")),
+            ("6", "builder", "tester", "untested approach", None),
+            ("7", "tester", "orchestrator", "wrong assignment", Some("2")),
         ] {
-            save(&queue.join(format!("{id}.sent")), &json!({ "sender":sender,"recipient":recipient,"message":message,"verified_assignment":link })).unwrap();
+            let mail = json!({ "sender":sender,"recipient":recipient,"message":message,"verified_assignment":link });
+            save(&queue.join(format!("{id}.sent")), &mail).unwrap();
+            save(&other_run.join("mail").join(format!("{id}.sent")), &mail).unwrap();
         }
+        let activity = || project_activity(&root, Path::new("/engine")).unwrap();
+        let entries = activity();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].run, "spiral-fixture");
+        assert_eq!(entries[0].report, "5");
+        assert_eq!(entries[0].timestamp, Some(5));
+        assert_eq!(entries[0].task, "resize swapchain [hidden]");
+        assert!(matches!(entries[0].outcome, Outcome::Verified));
+        assert!(matches!(entries[1].outcome, Outcome::RepairRequested));
+        let other = project_activity(&root, Path::new("/other")).unwrap();
+        assert_eq!(other.len(), 2);
+        assert!(other.iter().all(|entry| entry.run == "spiral-other"));
+        assert!(project_activity(&root, Path::new("/unused"))
+            .unwrap()
+            .is_empty());
         let recall_engine = || recall(&root, Path::new("/engine"), "resize swapchain");
         let lessons = recall_engine();
         assert!(lessons.contains("Previously successful: recreate framebuffer"));
         assert!(lessons.contains("Previous failure to account for: reuse framebuffer"));
-        assert!(recall(&root, Path::new("/other"), "resize").is_empty());
         assert!(recall(&root, Path::new("/engine"), "typography").is_empty());
         save(&run.join("feedback-5.json"), &false).unwrap();
+        assert!(matches!(activity()[0].outcome, Outcome::UserRejected));
         assert!(!recall_engine().contains("Previously successful"));
         save(&run.join("feedback-5.json"), &true).unwrap();
+        assert!(matches!(activity()[0].outcome, Outcome::UserConfirmed));
         assert_eq!(recall_engine(), lessons);
         fs::remove_dir_all(root).unwrap();
     }
@@ -267,10 +352,23 @@ mod tests {
     #[test]
     fn repeated_contextual_rewards_change_the_preferred_approach() {
         let mut g = Graph::default();
-        g.learn("resize window", "strategy alpha", "a", 1);
-        g.learn("resize window", "strategy beta", "b", 1);
+        let activity = |approach: &str, evidence: &str, outcome| Activity {
+            run: String::new(),
+            report: String::new(),
+            timestamp: None,
+            task: "resize window".into(),
+            approach: approach.into(),
+            evidence: evidence.into(),
+            outcome,
+        };
+        g.learn(activity("strategy alpha", "a", Outcome::Verified));
+        g.learn(activity("strategy beta", "b", Outcome::Verified));
         assert!(g.recall("resize").contains("strategy alpha"));
-        g.learn("resize window", "strategy beta", "confirmed", 3);
+        g.learn(activity(
+            "strategy beta",
+            "confirmed",
+            Outcome::UserConfirmed,
+        ));
         assert!(g.recall("resize").contains("strategy beta"));
     }
 }

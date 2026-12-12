@@ -39,8 +39,11 @@ let selectedProfiles = new Set();
 const profileDropdown = get("profile-dropdown");
 const profileSummary = get("profile-summary");
 const profileSummaryLabel = get("profile-summary-label");
+const profileLegend = get("profile-legend");
+const activeProfileSummary = get("active-profile-summary");
 const profileSearch = get("filter-profiles");
 const profileList = get("run-profiles");
+const importProfilesButton = get("import-profiles");
 try {
   const saved = JSON.parse(localStorage.getItem("spiral-run-profiles"));
   if (Array.isArray(saved)) selectedProfiles = new Set(saved.filter(id => typeof id === "string"));
@@ -62,15 +65,14 @@ function filterProfiles() {
   }
   const empty = get("profile-empty");
   empty.hidden = matches > 0;
-  empty.textContent = query ? "No matching profiles" : active ? "No profiles selected" : "No profiles available";
+  empty.textContent = query ? "No matching profiles" : "No profiles available";
 }
 
 function renderProfiles() {
-  const visible = active ? runProfiles : profiles;
-  const key = JSON.stringify([active, visible]);
+  const key = JSON.stringify(profiles);
   if (renderedProfiles !== key) {
     renderedProfiles = key;
-    profileList.replaceChildren(...visible.map(({ id, name }) => {
+    profileList.replaceChildren(...profiles.map(({ id, name }) => {
       const label = document.createElement("label");
       const input = document.createElement("input");
       input.type = "checkbox";
@@ -88,17 +90,24 @@ function renderProfiles() {
     filterProfiles();
   }
   for (const input of profileList.querySelectorAll("input")) {
-    input.checked = active || selectedProfiles.has(input.value);
-    input.disabled = busy || active;
+    input.checked = selectedProfiles.has(input.value);
+    input.disabled = busy;
   }
-  const selected = visible.filter(({ id }) => active || selectedProfiles.has(id));
-  let summary = active ? "No profiles selected" : "Select profiles";
+  const selected = profiles.filter(({ id }) => selectedProfiles.has(id));
+  let summary = "Select profiles";
   if (selected.length === 1) summary = selected[0].name;
   else if (selected.length > 1) summary = `${selected.length} selected`;
   if (profileSummaryLabel.textContent !== summary) profileSummaryLabel.textContent = summary;
   profileSummaryLabel.title = selected.length === 1 ? summary : "";
-  get("import-profiles").hidden = active;
-  get("import-profiles").disabled = busy;
+  const legend = active ? "Next run profiles" : "Run profiles";
+  if (profileLegend.textContent !== legend) profileLegend.textContent = legend;
+  activeProfileSummary.hidden = !active;
+  if (active) {
+    const names = runProfiles.map(profile => profile.name).join(", ");
+    const current = names ? `Active run · ${names}` : "Active run · No profiles selected";
+    if (activeProfileSummary.textContent !== current) activeProfileSummary.textContent = current;
+  }
+  importProfilesButton.disabled = busy;
 }
 
 profileSearch.addEventListener("input", filterProfiles);
@@ -455,10 +464,18 @@ get("choose-folder").addEventListener("click", () => action(async () => {
   }
 }));
 
-get("import-profiles").addEventListener("click", () => action(async () => {
-  const imported = await invoke("import_profiles");
+async function importProfiles() {
+  let imported;
+  try {
+    imported = await invoke("import_profiles");
+  } catch (error) {
+    if (!packPromptDialog.open) throw error;
+    packPromptStatus.textContent = String(error);
+    packPromptStatus.dataset.error = "true";
+    return;
+  }
   if (!imported.length) return;
-  packPromptDialog.close();
+  if (packPromptDialog.open) packPromptDialog.close();
   for (const profile of imported) {
     const index = profiles.findIndex(item => item.id === profile.id);
     if (index === -1) profiles.push(profile);
@@ -467,7 +484,9 @@ get("import-profiles").addEventListener("click", () => action(async () => {
   }
   saveProfiles();
   notice("Profiles imported and selected.");
-}));
+}
+
+importProfilesButton.addEventListener("click", () => action(importProfiles));
 
 get("setup").addEventListener("submit", event => {
   event.preventDefault();
@@ -566,3 +585,108 @@ get("open-history").addEventListener("click", async () => {
   } catch (error) { status.textContent = String(error); }
 });
 get("close-history").addEventListener("click", () => historyDialog.close());
+
+const knowledgeDrawer = get("knowledge-drawer");
+const knowledgeFolder = get("knowledge-folder");
+const knowledgeStatus = get("knowledge-status");
+const knowledgeList = get("knowledge-list");
+const knowledgeOutcomes = {
+  verified: "Verified",
+  repair_requested: "Repair requested",
+  user_confirmed: "User confirmed",
+  user_rejected: "User rejected",
+};
+let knowledgeSession = 0;
+let knowledgeTimer;
+let renderedKnowledge;
+
+function renderKnowledge(project) {
+  const previousFolder = knowledgeFolder.textContent;
+  knowledgeFolder.textContent = project?.folder ?? "";
+  knowledgeFolder.hidden = !project;
+  knowledgeStatus.textContent = !project ? "Choose a work folder to see its memory."
+    : project.entries.length ? "" : "No outcomes recorded for this work folder yet.";
+
+  const openEntries = new Set(previousFolder === project?.folder
+    ? [...knowledgeList.querySelectorAll("details[open]")].map(entry => entry.dataset.id)
+    : []);
+  const focusedEntry = document.activeElement?.closest("#knowledge-list details");
+  let nextFocus;
+  const rows = (project?.entries ?? []).map(entry => {
+    const row = document.createElement("li");
+    const details = document.createElement("details");
+    details.dataset.id = `${entry.run}/${entry.report}`;
+    details.open = openEntries.has(details.dataset.id);
+    const summary = document.createElement("summary");
+    if (previousFolder === project.folder && focusedEntry?.dataset.id === details.dataset.id) {
+      nextFocus = summary;
+    }
+    const label = document.createElement("span");
+    label.className = "knowledge-outcome";
+    label.dataset.outcome = entry.outcome;
+    label.textContent = knowledgeOutcomes[entry.outcome];
+    const meta = document.createElement("span");
+    meta.className = "knowledge-meta";
+    meta.append(label);
+    if (entry.timestamp != null) {
+      const date = new Date(entry.timestamp);
+      if (!Number.isNaN(date.getTime())) {
+        const time = document.createElement("time");
+        time.dateTime = date.toISOString();
+        time.textContent = date.toLocaleString();
+        meta.append(time);
+      }
+    }
+    const approach = document.createElement("strong");
+    approach.textContent = entry.approach;
+    summary.append(meta, approach);
+    const context = document.createElement("dl");
+    for (const [name, value] of [["Task", entry.task], ["Tester evidence", entry.evidence]]) {
+      if (!value) continue;
+      const term = document.createElement("dt");
+      term.textContent = name;
+      const description = document.createElement("dd");
+      description.textContent = value;
+      context.append(term, description);
+    }
+    details.append(summary, context);
+    row.append(details);
+    return row;
+  });
+  knowledgeList.replaceChildren(...rows);
+  nextFocus?.focus({ preventScroll: true });
+}
+
+async function refreshKnowledge(session) {
+  try {
+    const project = await invoke("knowledge_activity", { folder: get("folder").value });
+    if (!knowledgeDrawer.open || session !== knowledgeSession) return;
+    const key = JSON.stringify(project);
+    if (key !== renderedKnowledge) {
+      renderKnowledge(project);
+      renderedKnowledge = key;
+    }
+  } catch (error) {
+    if (!knowledgeDrawer.open || session !== knowledgeSession) return;
+    renderKnowledge(null);
+    renderedKnowledge = undefined;
+    knowledgeStatus.textContent = String(error);
+  }
+  if (knowledgeDrawer.open && session === knowledgeSession) {
+    knowledgeTimer = setTimeout(() => refreshKnowledge(session), 3000);
+  }
+}
+
+get("open-knowledge").addEventListener("click", () => {
+  renderKnowledge(null);
+  renderedKnowledge = undefined;
+  knowledgeStatus.textContent = "Loading project memory…";
+  knowledgeDrawer.showModal();
+  refreshKnowledge(++knowledgeSession);
+});
+get("close-knowledge").addEventListener("click", () => knowledgeDrawer.close());
+knowledgeDrawer.addEventListener("close", () => {
+  if (knowledgeDrawer.open) return;
+  clearTimeout(knowledgeTimer);
+  knowledgeSession++;
+});

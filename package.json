@@ -1,0 +1,13 @@
+{
+  "name": "spiral-ui",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build-editor.mjs"
+  },
+  "dependencies": {
+    "monaco-editor": "0.53.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

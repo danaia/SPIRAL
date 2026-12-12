@@ -1,6 +1,7 @@
 mod attachments;
 mod audio;
 mod blender;
+mod code_workspace;
 mod dictation;
 mod knowledge;
 mod memory;
@@ -1202,6 +1203,39 @@ async fn history(app: tauri::State<'_, App>, folder: String) -> Result<Vec<Histo
     project_history(&app.root, &folder)
 }
 
+#[derive(Serialize)]
+struct ProjectActivity {
+    folder: PathBuf,
+    entries: Vec<knowledge::Activity>,
+}
+
+#[tauri::command]
+async fn knowledge_activity(
+    app: tauri::State<'_, App>,
+    folder: String,
+) -> Result<Option<ProjectActivity>> {
+    let root = app.root.clone();
+    let active_folder = app.active()?.map(|run| run.folder);
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = match active_folder {
+            Some(folder) => folder,
+            None if folder.trim().is_empty() => return Ok(None),
+            None => {
+                let path = fs::canonicalize(&folder)
+                    .map_err(|error| format!("Could not open the work folder: {error}"))?;
+                if !path.is_dir() || path.parent().is_none() {
+                    return Err("Choose a project directory.".into());
+                }
+                path
+            }
+        };
+        let entries = knowledge::project_activity(&root, &folder)?;
+        Ok(Some(ProjectActivity { folder, entries }))
+    })
+    .await
+    .map_err(err)?
+}
+
 #[tauri::command]
 async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
     let Some(run) = app.active()? else {
@@ -1420,6 +1454,11 @@ fn main() {
             dictation::control_dictation,
             snapshot,
             history,
+            knowledge_activity,
+            code_workspace::open_code_project,
+            code_workspace::list_code_directory,
+            code_workspace::read_code_file,
+            code_workspace::save_code_file,
             completion_metrics,
             rate_outcome,
             attachment_preview,

@@ -25,4 +25,5 @@ else
     exit 1
 fi
 
+npm run build
 exec "${cargo_command[@]}" run --locked --manifest-path src-tauri/Cargo.toml
