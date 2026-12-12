@@ -424,8 +424,7 @@ async fn output(mut command: Command, deadline: Duration) -> Result<String> {
     }
 }
 
-fn runtime_command(program: &str) -> Command {
-    let mut command = Command::new(program);
+fn runtime_path() -> Option<std::ffi::OsString> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|path| !path.is_empty())
@@ -438,7 +437,12 @@ fn runtime_command(program: &str) -> Command {
         .into_iter()
         .chain(std::env::split_paths(&path))
         .chain(local_bin);
-    if let Ok(path) = std::env::join_paths(paths) {
+    std::env::join_paths(paths).ok()
+}
+
+fn runtime_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    if let Some(path) = runtime_path() {
         command.env("PATH", path);
     }
     command
@@ -1435,6 +1439,60 @@ async fn launch_project(app: tauri::State<'_, App>, run_id: String, completion: 
     open_terminal(&app, &run, &["bash", "./start.sh"]).await
 }
 
+#[cfg(target_os = "macos")]
+fn write_terminal_launcher(file: &mut fs::File, folder: &Path, args: &[&str]) -> io::Result<()> {
+    use std::{ffi::OsStr, io::Write, os::unix::ffi::OsStrExt};
+
+    fn quote(script: &mut Vec<u8>, arg: &OsStr) {
+        script.push(b'\'');
+        for &byte in arg.as_bytes() {
+            if byte == b'\'' {
+                script.extend_from_slice(b"'\\''");
+            } else {
+                script.push(byte);
+            }
+        }
+        script.push(b'\'');
+    }
+
+    let mut script = b"#!/bin/bash\n/bin/rm -f -- \"$0\"\n".to_vec();
+    if let Some(path) = runtime_path() {
+        script.extend_from_slice(b"export PATH=");
+        quote(&mut script, &path);
+        script.extend_from_slice(b":\"$PATH\"\n");
+    }
+    script.extend_from_slice(b"cd -- ");
+    quote(&mut script, folder.as_os_str());
+    script.extend_from_slice(b" || exit 1\nexec");
+    for arg in args {
+        script.push(b' ');
+        quote(&mut script, OsStr::new(arg));
+    }
+    script.push(b'\n');
+    file.write_all(&script)?;
+    file.set_permissions(fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(target_os = "macos")]
+async fn open_terminal(app: &App, run: &Run, args: &[&str]) -> Result<()> {
+    let mut launcher = tempfile::Builder::new()
+        .prefix("SPIRAL-")
+        .suffix(".command")
+        .tempfile_in(app.root.join(&run.id))
+        .map_err(err)?;
+    write_terminal_launcher(launcher.as_file_mut(), &run.folder, args).map_err(err)?;
+    // Terminal reads the launcher asynchronously. The script removes itself when it starts.
+    let (_, path) = launcher.keep().map_err(err)?;
+    let mut command = Command::new("/usr/bin/open");
+    command.args(["-b", "com.apple.Terminal"]).arg(&path);
+    if let Err(error) = output(command, Duration::from_secs(10)).await {
+        let _ = fs::remove_file(&path);
+        return Err(format!("Could not open Terminal: {error}"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
 async fn open_terminal(app: &App, run: &Run, args: &[&str]) -> Result<()> {
     let log_path = app.root.join(&run.id).join("terminal.log");
     let log = fs::OpenOptions::new()
@@ -1475,6 +1533,10 @@ async fn open_terminal(app: &App, run: &Run, args: &[&str]) -> Result<()> {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--record-microphone")) {
+        dictation::record_macos_microphone();
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--blender-mcp")) {
         if let Err(error) = blender::serve() {
             eprintln!("Blender MCP bridge: {error}");
@@ -1573,6 +1635,38 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_launcher_preserves_folder_and_argument_boundaries() -> Result<()> {
+        let directory = tempfile::tempdir().map_err(err)?;
+        let project = directory.path().join("Project's $folder");
+        fs::create_dir(&project).map_err(err)?;
+        let path = directory.path().join("SPIRAL test.command");
+        let mut file = fs::File::create(&path).map_err(err)?;
+        let argument = "argument's $(false)";
+        let args = [
+            "/bin/bash",
+            "-c",
+            "printf '%s\\n%s' \"$(pwd -P)\" \"$1\"",
+            "--",
+            argument,
+        ];
+        write_terminal_launcher(&mut file, &project, &args).map_err(err)?;
+        drop(file);
+
+        let result = std::process::Command::new("/bin/bash")
+            .arg(&path)
+            .output()
+            .map_err(err)?;
+        assert!(result.status.success());
+        assert_eq!(
+            String::from_utf8(result.stdout).map_err(err)?,
+            format!("{}\n{argument}", project.canonicalize().map_err(err)?.display())
+        );
+        assert!(!path.exists());
+        Ok(())
+    }
 
     #[test]
     fn checkpoint_restores_changed_and_deleted_files_and_removes_new_files() -> Result<()> {
