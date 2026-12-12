@@ -44,21 +44,8 @@
       </div>
       <fieldset class="profile-field">
         <legend id="profile-legend">Run profiles</legend>
-        <div class="actions">
-          <button id="open-pack-prompt" type="button" aria-haspopup="dialog">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
-            Skills Pack
-          </button>
-        </div>
-        <details id="profile-dropdown">
-          <summary class="select-control" id="profile-summary"><span id="profile-summary-label">Select profiles</span></summary>
-          <div class="profile-menu">
-            <p id="active-profile-summary" hidden></p>
-            <input id="filter-profiles" type="search" placeholder="Search profiles" aria-label="Search profiles" autocomplete="off">
-            <div id="run-profiles"></div>
-            <div id="profile-empty" hidden></div>
-          </div>
-        </details>
+        <button id="open-pack-prompt" type="button" aria-haspopup="dialog">Skills</button>
+        <span id="profile-summary-label">No skills selected</span>
       </fieldset>
       <label class="run-option">
         <input id="blender-mcp" type="checkbox">
@@ -113,30 +100,32 @@
       <header class="workspace-header">
         <div class="workspace-heading">
           <h1 id="workspace-title">Run workspace</h1>
+
+        </div>
+        <div class="actions">
+          <button id="stop" disabled aria-label="Stop run" title="Stop run"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6h12v12H6z"/></svg>Stop</button>
+          <button id="attach" disabled aria-label="Open Herdr" title="Open Herdr"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3z m3 4 3 3-3 3m6 0h4"/></svg>Herdr</button>
+        </div>
           <div class="run-status" role="status" aria-live="polite">
             <span id="run-complete" class="completion-badge" hidden>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5L19 8"/></svg>
               Complete
             </span>
+            <button id="launch-project" type="button" class="primary" title="Run start.sh in the project folder" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>Launch</button>
             <span id="outcome-feedback" class="actions" hidden>
-              <button id="accept-outcome" type="button">Worked</button>
-              <button id="reject-outcome" type="button">Didn’t work</button>
+              <button id="accept-outcome" type="button" aria-label="Worked" title="Worked"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 20H4V9h5zm0-10 5-7c2 0 2 3 1 6h5c1 0 1 2 1 3l-2 8H9z"/></svg></button>
+              <button id="reject-outcome" type="button" aria-label="Didn’t work" title="Didn’t work"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v11h5zm0 10 5 7c2 0 2-3 1-6h5c1 0 1-2 1-3l-2-8H9z"/></svg></button>
             </span>
             <span id="completion-metrics" class="completion-metrics" hidden>
               <span id="elapsed-time" title="Time from the task or follow-up to the passing verification report"></span>
               <span id="token-rate" title="Output tokens per second across measured model turns"></span>
             </span>
           </div>
-        </div>
-        <div class="actions">
-          <button id="stop" disabled>Stop run</button>
-          <button id="attach" disabled>Open Herdr</button>
-        </div>
       </header>
       <div class="roles" aria-label="Agent roles">
-        <button data-role="0" aria-pressed="true">Orchestrator</button>
-        <button data-role="1" aria-pressed="false">Builder</button>
-        <button data-role="2" aria-pressed="false">Tester</button>
+        <button data-role="0" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6v5H9zM5 16v-4h14v4m-7-8v4M2 16h6v5H2zm14 0h6v5h-6z"/></svg>Orchestrator</button>
+        <button data-role="1" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 17 11-11 4 4L7 21zm9-12 3-3 7 7-3 3z"/></svg>Builder</button>
+        <button data-role="2" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6m-5 0v7L4 20h16l-6-10V3M7 15h10"/></svg>Tester</button>
       </div>
       <div id="notice" role="status" aria-live="polite"></div>
       <div class="terminal">
@@ -188,7 +177,7 @@
   </dialog>
   <dialog id="history-dialog" aria-labelledby="history-title">
     <div class="history-header"><div><h2 id="history-title">History</h2><p>Prompts and tester reports for this work folder.</p></div><button id="close-history" type="button" aria-label="Close history">×</button></div>
-    <p class="history-warning">Earlier runs were not saved as file snapshots. Restoring a previous version is not available.</p>
+    <p class="history-warning">Revert restores project files to the selected prompt or tester report. Git metadata and node_modules are preserved.</p>
     <div id="history-status" role="status"></div>
     <div id="history-list"></div>
   </dialog>
@@ -250,19 +239,35 @@
     </div>
   </dialog>
   <dialog id="pack-prompt-dialog" aria-labelledby="pack-prompt-title">
-    <h2 id="pack-prompt-title">Create a skills pack</h2>
-    <p>Copy the prompt into an LLM such as ChatGPT or Claude and describe what you want your agents to do. Import the ZIP it creates to add the pack to your Run profiles list.</p>
-    <label for="pack-prompt-text">Prompt template</label>
-    <textarea id="pack-prompt-text" readonly spellcheck="false"></textarea>
+    <header class="skills-heading"><h2 id="pack-prompt-title">Skills</h2><form method="dialog"><button class="skill-icon" aria-label="Close Skills" title="Close"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></form></header>
+    <div class="skills-tabs" role="tablist" aria-label="Skills">
+      <button type="button" role="tab" id="skills-manage-tab" aria-controls="skills-manage" aria-selected="true"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg> Manage</button>
+      <button type="button" role="tab" id="skills-create-tab" aria-controls="skills-create" aria-selected="false"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg> Create</button>
+    </div>
+    <section id="skills-manage" role="tabpanel" aria-labelledby="skills-manage-tab">
+      
+      <p id="active-profile-summary" hidden></p>
+      <input id="filter-profiles" type="search" placeholder="Search skills" aria-label="Search skills" autocomplete="off">
+      <div class="skill-list-heading"><span>Next run</span><button id="clear-skill" type="button">Clear selection</button></div>
+      <div class="skills-table" tabindex="0" role="region" aria-label="Skill library">
+        <div id="run-profiles"></div>
+        <div id="profile-empty" hidden></div>
+      </div>
+      <nav class="skills-pages" aria-label="Skill library pages">
+        <button id="skills-prev" type="button" aria-label="Previous page">‹</button>
+        <span id="skills-page" aria-live="polite"></span>
+        <button id="skills-next" type="button" aria-label="Next page">›</button>
+      </nav>
+      <button id="import-profiles" type="button" class="primary"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4"/></svg> Import ZIP</button>
+    </section>
+    <section id="skills-create" role="tabpanel" aria-labelledby="skills-create-tab" hidden>
+      <p>Copy the prompt into an LLM and describe what you want your agents to do. Import the resulting ZIP in Manage.</p>
+      <label for="pack-prompt-text">Prompt template</label>
+      <textarea id="pack-prompt-text" readonly spellcheck="false"></textarea>
+      <button id="copy-pack-prompt" type="button" disabled><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8h12v13H8zM5 16H3V3h12v2"/></svg> Copy prompt</button>
+    </section>
     <div id="pack-prompt-status" class="provider-status" role="status"></div>
-    <form method="dialog" class="actions model-footer">
-      <button type="submit">Close</button>
-      <button id="copy-pack-prompt" type="button" disabled>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
-        Copy prompt
-      </button>
-      <button id="import-profiles" type="button" class="primary">Import ZIP…</button>
-    </form>
+
   </dialog>
   <dialog id="model-dialog" aria-labelledby="model-title">
     <form id="model-form">

@@ -131,11 +131,35 @@ fn library(root: &Path) -> Result<Vec<Pack>> {
 }
 
 pub fn list(root: &Path) -> Result<Vec<Profile>> {
+    let hidden: Vec<String> = match fs::read(root.join("deleted-builtin-profiles.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(err)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(err(error)),
+    };
     Ok(BUILT_INS
         .into_iter()
+        .filter(|(id, _, _)| !hidden.iter().any(|item| item == id))
         .map(|(id, name, _)| builtin_profile(id, name))
         .chain(library(root)?.into_iter().map(|pack| pack.profile))
         .collect())
+}
+
+pub fn delete(root: &Path, id: &str) -> Result<()> {
+    if BUILT_INS.iter().any(|(builtin, _, _)| *builtin == id) {
+        let path = root.join("deleted-builtin-profiles.json");
+        let mut hidden: Vec<String> = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(err)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(err(error)),
+        };
+        if !hidden.iter().any(|item| item == id) { hidden.push(id.into()); }
+        return save(&path, &hidden);
+    }
+    let mut packs = library(root)?;
+    let original = packs.len();
+    packs.retain(|pack| pack.profile.id != id);
+    if packs.len() == original { return Err("Skills pack not found.".into()); }
+    save(&root.join("profiles.json"), &packs)
 }
 
 pub fn import(root: &Path, paths: Vec<PathBuf>) -> Result<Vec<Profile>> {

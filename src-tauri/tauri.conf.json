@@ -16,6 +16,6 @@
     "active": true,
     "targets": ["deb"],
     "icon": ["icons/icon.png", "icons/icon-128.png"],
-    "linux": { "deb": { "recommends": ["pipewire-bin"] } }
+    "linux": { "deb": { "depends": ["rsync"], "recommends": ["pipewire-bin"] } }
   }
 }

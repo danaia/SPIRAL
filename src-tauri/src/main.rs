@@ -135,14 +135,12 @@ impl App {
         {
             return Err("Choose a role and enter a message of up to 12,000 characters.".into());
         }
-        save(
-            &self.root.join(&run.id).join("mail").join(format!(
-                "{}-{}.json",
-                timestamp(),
-                Uuid::new_v4()
-            )),
-            mail,
-        )
+        let id = format!("{}-{}", timestamp(), Uuid::new_v4());
+        let directory = self.root.join(&run.id);
+        if mail.sender == "user" {
+            capture_project(&run.folder, &directory.join("checkpoints").join(&id))?;
+        }
+        save(&directory.join("mail").join(format!("{id}.json")), mail)
     }
 
     fn enqueue_user(
@@ -250,6 +248,13 @@ impl App {
                 }
             }
 
+            if mail.sender == "tester" && mail.recipient == "orchestrator" {
+                let id = path.file_stem().ok_or("Invalid tester report filename")?;
+                let checkpoint = self.root.join(&run.id).join("checkpoints").join(id);
+                if !checkpoint.exists() {
+                    capture_project(&run.folder, &checkpoint)?;
+                }
+            }
             sent[index] = submit(&self.root, run, index, &path, &mail).await?;
             if index == 0
                 && mail.sender == "user"
@@ -982,6 +987,12 @@ fn list_profiles(app: tauri::State<'_, App>) -> Result<Vec<profiles::Profile>> {
 }
 
 #[tauri::command]
+async fn delete_profile(app: tauri::State<'_, App>, id: String) -> Result<()> {
+    let _guard = app.gate.lock().await;
+    profiles::delete(&app.root, &id)
+}
+
+#[tauri::command]
 async fn import_profiles(
     app: tauri::State<'_, App>,
     window: tauri::WebviewWindow,
@@ -1036,6 +1047,9 @@ async fn download_profile_pack_prompt(window: tauri::WebviewWindow) -> Result<bo
 
 #[tauri::command]
 async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
+    if request.profile_ids.len() > 1 {
+        return Err("Select at most one skills pack.".into());
+    }
     let _guard = app.gate.lock().await;
     if app.active()?.is_some() {
         return Err("Stop the current run before starting another.".into());
@@ -1113,8 +1127,62 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
     result
 }
 
+// The trailing slash copies directory contents. Archive mode preserves links
+// as links, including dangling links, and keeps executable permissions.
+fn sync_project(source: &Path, destination: &Path) -> Result<()> {
+    let output = std::process::Command::new("rsync")
+        .args(["-a", "--checksum", "--delete", "--exclude=.git", "--exclude=node_modules", "--"])
+        .arg(source.join(".")).arg(destination).output().map_err(err)?;
+    if !output.status.success() {
+        return Err(format!("Project copy failed: {}", String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(())
+}
+
+fn capture_project(source: &Path, target: &Path) -> Result<()> {
+    if target.starts_with(source) {
+        return Err("Choose a project folder separate from SPIRAL application data.".into());
+    }
+    private_dir(target.parent().ok_or("Invalid checkpoint location")?)?;
+    let temporary = target.with_file_name(format!(".partial-{}", Uuid::new_v4()));
+    private_dir(&temporary)?;
+    if let Err(error) = sync_project(source, &temporary) {
+        let _ = fs::remove_dir_all(temporary);
+        return Err(error);
+    }
+    fs::rename(temporary, target).map_err(err)
+}
+
+#[tauri::command]
+async fn revert_history(app: tauri::State<'_, App>, folder: String, checkpoint: String) -> Result<()> {
+    let _guard = app.gate.lock().await;
+    let folder = fs::canonicalize(folder).map_err(err)?;
+    let entry = project_history(&app.root, &folder)?.into_iter()
+        .find(|entry| entry.checkpoint.as_deref() == Some(&checkpoint))
+        .ok_or("This entry has no project checkpoint.")?;
+    let source = app.root.join(entry.checkpoint.unwrap());
+    let current = app.active()?;
+    if current.as_ref().is_some_and(|run| run.folder != folder) {
+        return Err("The active project changed. Reopen History.".into());
+    }
+    if let Some(run) = current {
+        if let Err(error) = herdr(&run.id, &["server", "stop"]).await {
+            if !error.contains("not running") && !error.contains("no server") { return Err(error); }
+        }
+        fs::remove_file(app.root.join("active.json")).map_err(err)?;
+    }
+    let backup = app.root.join("revert-backups").join(Uuid::new_v4().to_string());
+    capture_project(&folder, &backup)?;
+    if let Err(error) = sync_project(&source, &folder) {
+        sync_project(&backup, &folder).map_err(|rollback| format!("{error}. Recovery failed: {rollback}. Backup: {}", backup.display()))?;
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct HistoryEntry {
+    checkpoint: Option<String>,
     timestamp: u128,
     prompt: String,
     recipient: String,
@@ -1122,8 +1190,7 @@ struct HistoryEntry {
     outcome: Option<String>,
 }
 
-// Existing mail records provide a useful transcript, but do not contain project
-// snapshots. They must never be presented as restorable versions.
+// Legacy mail entries remain readable when no matching checkpoint exists.
 fn project_history(root: &Path, folder: &Path) -> Result<Vec<HistoryEntry>> {
     let mut history = Vec::new();
     for run in fs::read_dir(root).map_err(err)?.flatten() {
@@ -1168,7 +1235,9 @@ fn project_history(root: &Path, folder: &Path) -> Result<Vec<HistoryEntry>> {
                 if let Some(entry) = current.take() {
                     history.push(entry);
                 }
+                let key = PathBuf::from(run.file_name()).join("checkpoints").join(id);
                 current = Some(HistoryEntry {
+                    checkpoint: root.join(&key).is_dir().then(|| key.to_string_lossy().into_owned()),
                     timestamp,
                     prompt: message.message,
                     recipient: message.recipient,
@@ -1179,6 +1248,14 @@ fn project_history(root: &Path, folder: &Path) -> Result<Vec<HistoryEntry>> {
                 && message.recipient == "orchestrator"
                 && status == "sent"
             {
+                let key = PathBuf::from(run.file_name()).join("checkpoints").join(id);
+                if root.join(&key).is_dir() {
+                    history.push(HistoryEntry {
+                        timestamp, checkpoint: Some(key.to_string_lossy().into_owned()),
+                        prompt: "Tester report".into(), recipient: "orchestrator".into(),
+                        status: status.to_owned(), outcome: Some(message.message.clone()),
+                    });
+                }
                 if let Some(entry) = current.as_mut() {
                     entry.outcome = Some(message.message);
                 }
@@ -1257,6 +1334,7 @@ async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
     };
     let directory = app.root.join(&run.id);
     let completion = verified_completion(&directory.join("mail"))?;
+    let launch_ready = completion.is_some() && run.folder.join("start.sh").is_file();
     let feedback = completion
         .as_deref()
         .and_then(|id| knowledge::feedback(&directory, id));
@@ -1266,7 +1344,7 @@ async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
         .unwrap_or_default();
     Ok(
         json!({"run": run, "agents": agents.as_ref().ok().and_then(|a| a["agents"].as_array()),
-        "terminal": terminal, "completion": completion, "feedback": feedback, "images": images,
+        "launch_ready": launch_ready, "terminal": terminal, "completion": completion, "feedback": feedback, "images": images,
         "error": agents.err().or(app.delivery_error.lock().await.clone())}),
     )
 }
@@ -1341,6 +1419,23 @@ async fn stop(app: tauri::State<'_, App>) -> Result<()> {
 #[tauri::command]
 async fn attach(app: tauri::State<'_, App>) -> Result<()> {
     let run = app.active()?.ok_or("Start a run first.")?;
+    open_terminal(&app, &run, &["herdr", "--session", &run.id]).await
+}
+
+#[tauri::command]
+async fn launch_project(app: tauri::State<'_, App>, run_id: String, completion: String) -> Result<()> {
+    let _guard = app.gate.lock().await;
+    let run = app.active()?.ok_or("No active run.")?;
+    if run.id != run_id || verified_completion(&app.root.join(&run.id).join("mail"))?.as_deref() != Some(&completion) {
+        return Err("This completion has been superseded.".into());
+    }
+    if !run.folder.join("start.sh").is_file() {
+        return Err("The project has no start.sh launcher.".into());
+    }
+    open_terminal(&app, &run, &["bash", "./start.sh"]).await
+}
+
+async fn open_terminal(app: &App, run: &Run, args: &[&str]) -> Result<()> {
     let log_path = app.root.join(&run.id).join("terminal.log");
     let log = fs::OpenOptions::new()
         .create(true)
@@ -1351,7 +1446,9 @@ async fn attach(app: tauri::State<'_, App>) -> Result<()> {
     for candidate in ["kitty", "foot", "alacritty", "x-terminal-emulator"] {
         let mut terminal = runtime_command(candidate);
         terminal
-            .args(["-e", "herdr", "--session", &run.id])
+            .current_dir(&run.folder)
+            .arg("-e")
+            .args(args)
             .stderr(log.try_clone().map_err(err)?);
         match terminal.spawn() {
             Ok(mut child) => {
@@ -1359,7 +1456,7 @@ async fn attach(app: tauri::State<'_, App>) -> Result<()> {
                 if let Ok(status) = time::timeout(Duration::from_millis(250), child.wait()).await {
                     if !status.map_err(err)?.success() {
                         return Err(format!(
-                            "{candidate} could not open Herdr. See {}.",
+                            "{candidate} could not start the terminal command. See {}.",
                             log_path.display()
                         ));
                     }
@@ -1442,6 +1539,7 @@ fn main() {
             openai_models,
             choose_work_folder,
             list_profiles,
+            delete_profile,
             import_profiles,
             profile_pack_prompt,
             download_profile_pack_prompt,
@@ -1454,12 +1552,14 @@ fn main() {
             dictation::control_dictation,
             snapshot,
             history,
+            revert_history,
             knowledge_activity,
             code_workspace::open_code_project,
             code_workspace::list_code_directory,
             code_workspace::read_code_file,
             code_workspace::save_code_file,
             completion_metrics,
+            launch_project,
             rate_outcome,
             attachment_preview,
             queue,
@@ -1473,6 +1573,25 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_restores_changed_and_deleted_files_and_removes_new_files() -> Result<()> {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let project = root.join("project");
+        let snapshot = root.join("checkpoints/first");
+        private_dir(&project)?;
+        fs::write(project.join("changed"), "before").map_err(err)?;
+        fs::write(project.join("deleted"), "original").map_err(err)?;
+        capture_project(&project, &snapshot)?;
+        fs::write(project.join("changed"), "after!").map_err(err)?;
+        fs::remove_file(project.join("deleted")).map_err(err)?;
+        fs::write(project.join("new"), "later").map_err(err)?;
+        sync_project(&snapshot, &project)?;
+        assert_eq!(fs::read(project.join("changed")).map_err(err)?, b"before");
+        assert_eq!(fs::read(project.join("deleted")).map_err(err)?, b"original");
+        assert!(!project.join("new").exists());
+        fs::remove_dir_all(root).map_err(err)
+    }
 
     #[test]
     fn retries_only_explicit_herdr_rejections() {
