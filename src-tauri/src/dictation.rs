@@ -23,6 +23,8 @@ use tokio::{
 
 const SAMPLE_RATE: u32 = 16_000;
 const FRAME_BYTES: usize = 1_280; // 40 ms of mono 16-bit PCM.
+const FIRST_FRAME_BYTES: usize = FRAME_BYTES / 4;
+const WAVEFORM_BINS: usize = 20;
 const MAX_SECONDS: u64 = 180;
 const MAX_BYTES: usize = SAMPLE_RATE as usize * 2 * MAX_SECONDS as usize;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -254,12 +256,27 @@ async fn transcribe_locally(
     }
 }
 
-async fn record(
-    events: &Channel<Event>,
-    controls: &mut mpsc::Receiver<Control>,
-) -> Result<Option<Vec<u8>>> {
-    send(events, Event::Opening)?;
-    let mut child = Command::new("pw-record")
+#[cfg(target_os = "macos")]
+pub(super) fn record_macos_microphone() -> ! {
+    unsafe extern "C" {
+        fn spiral_record_microphone(sample_rate: u32) -> !;
+    }
+
+    // The native recorder owns this subprocess and writes only PCM to stdout.
+    unsafe { spiral_record_microphone(SAMPLE_RATE) }
+}
+
+#[cfg(target_os = "macos")]
+fn microphone_command() -> io::Result<Command> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg("--record-microphone").stderr(Stdio::piped());
+    Ok(command)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn microphone_command() -> io::Result<Command> {
+    let mut command = Command::new("pw-record");
+    command
         .args([
             "--rate",
             "16000",
@@ -273,13 +290,25 @@ async fn record(
             "Communication",
             "-",
         ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
+        .stderr(Stdio::null());
+    Ok(command)
+}
+
+async fn record(
+    events: &Channel<Event>,
+    controls: &mut mpsc::Receiver<Control>,
+) -> Result<Option<Vec<u8>>> {
+    send(events, Event::Opening)?;
+    let mut child = microphone_command()
+        .and_then(|mut command| {
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+        })
         .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => {
+            io::ErrorKind::NotFound if cfg!(not(target_os = "macos")) => {
                 "Install PipeWire’s pw-record utility to use dictation.".into()
             }
             _ => format!("Could not open the microphone: {error}"),
@@ -292,6 +321,19 @@ async fn record(
     let mut frame = [0; FRAME_BYTES];
     let end = Instant::now() + Duration::from_secs(MAX_SECONDS);
     let outcome = loop {
+        let opening = cfg!(target_os = "macos") && pcm.is_empty();
+        let frame_timeout = if opening {
+            // macOS can ask for microphone access before the first audio frame.
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(4)
+        };
+        let frame_len = if opening {
+            FIRST_FRAME_BYTES
+        } else {
+            FRAME_BYTES
+        };
+        let frame = &mut frame[..frame_len.min(MAX_BYTES - pcm.len())];
         tokio::select! {
             biased;
             control = controls.recv() => match control {
@@ -299,14 +341,21 @@ async fn record(
                 _ => break Ok(None),
             },
             _ = tokio::time::sleep_until(end) => break Ok(Some(true)),
-            read = timeout(Duration::from_secs(4), input.read_exact(&mut frame)) => {
+            read = timeout(frame_timeout, input.read_exact(frame)) => {
                 if !matches!(read, Ok(Ok(_))) {
+                    if let (Ok(Err(_)), Some(mut stderr)) = (read, child.stderr.take()) {
+                        let mut message = String::new();
+                        let result = timeout(Duration::from_millis(500), stderr.read_to_string(&mut message)).await;
+                        if matches!(result, Ok(Ok(_))) && !message.trim().is_empty() {
+                            break Err(message.trim().to_owned());
+                        }
+                    }
                     break Err("The microphone stopped sending audio. Check the default input in Sound settings and try again.".to_owned());
                 }
-                pcm.extend_from_slice(&frame);
+                pcm.extend_from_slice(frame);
                 if let Err(error) = send(events, Event::Waveform {
                     elapsed_ms: pcm.len() * 1000 / (SAMPLE_RATE as usize * 2),
-                    peaks: waveform(&frame),
+                    peaks: waveform(frame),
                 }) {
                     break Err(error);
                 }
@@ -348,7 +397,7 @@ async fn wait_to_cancel(controls: &mut mpsc::Receiver<Control>) {
 
 fn waveform(frame: &[u8]) -> Vec<[i16; 2]> {
     frame
-        .chunks_exact(FRAME_BYTES / 20)
+        .chunks_exact(frame.len() / WAVEFORM_BINS)
         .map(|bin| {
             bin.chunks_exact(2).fold([0, 0], |[low, high], sample| {
                 let value = i16::from_le_bytes([sample[0], sample[1]]);
@@ -455,13 +504,19 @@ mod tests {
 
     #[test]
     fn waveform_reports_signed_peaks_in_their_time_bins() {
-        let mut frame = [0; FRAME_BYTES];
-        frame[..2].copy_from_slice(&i16::MIN.to_le_bytes());
-        frame[FRAME_BYTES - 2..].copy_from_slice(&i16::MAX.to_le_bytes());
-        let peaks = waveform(&frame);
-        assert_eq!(peaks.len(), 20);
-        assert_eq!(peaks[0], [i16::MIN, 0]);
-        assert_eq!(peaks[1..19], [[0, 0]; 18]);
-        assert_eq!(peaks[19], [0, i16::MAX]);
+        for bytes in [
+            FIRST_FRAME_BYTES,
+            FRAME_BYTES,
+            FRAME_BYTES - FIRST_FRAME_BYTES,
+        ] {
+            let mut frame = vec![0; bytes];
+            frame[..2].copy_from_slice(&i16::MIN.to_le_bytes());
+            frame[bytes - 2..].copy_from_slice(&i16::MAX.to_le_bytes());
+            let peaks = waveform(&frame);
+            assert_eq!(peaks.len(), 20);
+            assert_eq!(peaks[0], [i16::MIN, 0]);
+            assert_eq!(peaks[1..19], [[0, 0]; 18]);
+            assert_eq!(peaks[19], [0, i16::MAX]);
+        }
     }
 }

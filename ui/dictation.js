@@ -2,6 +2,7 @@ const dictateButton = document.getElementById("dictate");
 const cancelDictation = document.getElementById("cancel-dictation");
 const dictationMeter = document.getElementById("dictation-meter");
 const dictationCanvas = document.getElementById("dictation-waveform");
+const waveformContext = dictationCanvas.getContext("2d");
 const dictationTime = document.getElementById("dictation-time");
 const dictationStatus = document.getElementById("dictation-status");
 const dictationDialog = document.getElementById("dictation-dialog");
@@ -175,7 +176,8 @@ function renderDictationControls(isBusy) {
   dictateButton.disabled = isBusy || phase === "canceling" || (phase === "opening" && !dictationSession.canCancel);
   dictationSettings.disabled = isBusy || Boolean(dictationSession);
   cancelDictation.hidden = !dictationSession?.canCancel || !["recording", "ready", "failed"].includes(phase);
-  dictationMeter.hidden = phase !== "recording" && phase !== "ready";
+  dictationMeter.hidden = !["opening", "recording", "ready"].includes(phase);
+  dictationMeter.dataset.phase = phase ?? "";
   const transcribing = phase === "transcribing";
   get("prompt").setAttribute("aria-busy", String(transcribing));
   get("prompt-skeleton").hidden = !transcribing;
@@ -193,26 +195,75 @@ function setDictationPhase(session, phase, message, error = false) {
   showDictationStatus(message, error);
 }
 
-function drawDictationWaveform(peaks, elapsedMs) {
+function drawDictationWaveform(history) {
+  const context = waveformContext;
+  const width = dictationCanvas.clientWidth;
+  const height = dictationCanvas.clientHeight;
+  if (!context || !width || !height) return;
+  const scale = Math.min(window.devicePixelRatio || 1, 3);
+  const pixelWidth = Math.round(width * scale);
+  const pixelHeight = Math.round(height * scale);
+  if (dictationCanvas.width !== pixelWidth) dictationCanvas.width = pixelWidth;
+  if (dictationCanvas.height !== pixelHeight) dictationCanvas.height = pixelHeight;
+  context.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0);
+  context.clearRect(0, 0, width, height);
+
+  const style = getComputedStyle(dictationMeter);
+  const middle = height / 2;
+  const spacing = 4;
+  const columns = Math.floor((width - 4) / spacing);
+  const visible = Math.min(columns, history.length);
+  const right = width - 3;
+  context.fillStyle = style.getPropertyValue("--waveform-guide").trim();
+  for (let i = visible; i < columns; i++) {
+    context.fillRect(right - i * spacing, middle - 0.5, 1, 1);
+  }
+  if (visible <= 0) return;
+
+  const gradient = context.createLinearGradient(0, 0, width, 0);
+  gradient.addColorStop(0, style.getPropertyValue("--waveform-start").trim());
+  gradient.addColorStop(0.62, style.getPropertyValue("--waveform-middle").trim());
+  gradient.addColorStop(1, style.getPropertyValue("--waveform-end").trim());
+  const amplitude = sample => Math.pow(Math.min(1, sample / 12500), 0.6) * (middle - 3);
+  context.strokeStyle = gradient;
+  context.lineWidth = 2;
+  context.lineCap = "round";
+  context.beginPath();
+  for (let i = 0; i < visible; i++) {
+    const [low, high] = history[history.length - 1 - i];
+    const x = right - i * spacing;
+    context.moveTo(x, middle - Math.max(0.25, amplitude(high)));
+    context.lineTo(x, middle + Math.max(0.25, amplitude(-low)));
+  }
+  context.stroke();
+}
+
+function updateDictationWaveform(session, peaks, elapsedMs) {
+  // One bar per 10 ms keeps the display consistent for short and full audio frames.
+  const columns = Math.min(peaks.length, Math.max(1, Math.round((elapsedMs - session.waveformElapsed) / 10)));
+  session.waveformElapsed = elapsedMs;
+  for (let column = 0; column < columns; column++) {
+    const start = Math.floor(column * peaks.length / columns);
+    const end = Math.floor((column + 1) * peaks.length / columns);
+    let low = 0;
+    let high = 0;
+    for (let i = start; i < end; i++) {
+      low = Math.min(low, peaks[i][0]);
+      high = Math.max(high, peaks[i][1]);
+    }
+    session.waveform.push([low, high]);
+  }
+  if (session.waveform.length > 240) session.waveform.splice(0, session.waveform.length - 240);
+
   const seconds = Math.floor(elapsedMs / 1000);
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   if (dictationTime.textContent !== time) dictationTime.textContent = time;
-
-  const context = dictationCanvas.getContext("2d");
-  if (!context) return;
-  const { width, height } = dictationCanvas;
-  const middle = height / 2;
-  const y = sample => middle - Math.max(-1, Math.min(1, sample / 6000)) * (middle - 2);
-  context.clearRect(0, 0, width, height);
-  context.fillStyle = getComputedStyle(dictationMeter).color;
-  context.globalAlpha = 0.25;
-  context.fillRect(0, middle, width, 1);
-  context.globalAlpha = 1;
-  const spacing = width / peaks.length;
-  peaks.forEach(([low, high], index) => {
-    context.fillRect(index * spacing + 2, y(high), spacing - 4, Math.max(2, y(low) - y(high)));
-  });
+  drawDictationWaveform(session.waveform);
 }
+
+new ResizeObserver(() => {
+  if (dictationSession && !dictationMeter.hidden) drawDictationWaveform(dictationSession.waveform);
+}).observe(dictationCanvas);
 
 function insertDictation(session, text) {
   const prompt = get("prompt");
@@ -249,9 +300,13 @@ async function startDictation(provider) {
     draft: prompt.value,
     start: prompt.selectionStart,
     end: prompt.selectionEnd,
+    waveform: [],
+    waveformElapsed: 0,
   };
   dictationSession = session;
   setDictationPhase(session, "opening", "Opening your default microphone…");
+  dictationTime.textContent = "0:00";
+  drawDictationWaveform(session.waveform);
   try {
     if (!window.__TAURI__) throw new Error("Open SPIRAL in the Tauri desktop window to dictate.");
     const events = new window.__TAURI__.core.Channel();
@@ -265,10 +320,10 @@ async function startDictation(provider) {
         case "waveform":
           if (session.phase === "opening") {
             setDictationPhase(session, "recording", provider === "local"
-              ? "Recording. Whisper will transcribe on this device."
-              : "Recording. Stopping sends audio to OpenAI for transcription.");
+              ? "Recording. Click Stop to transcribe on this device."
+              : "Recording. Click Stop to send audio to OpenAI for transcription.");
           }
-          if (session.phase === "recording") drawDictationWaveform(event.peaks, event.elapsed_ms);
+          if (session.phase === "recording") updateDictationWaveform(session, event.peaks, event.elapsed_ms);
           break;
         case "limit_reached":
           if (session.phase !== "transcribing") {
@@ -323,6 +378,13 @@ async function controlDictation(control) {
   }
 }
 
+function dictationIsReady() {
+  if (dictationProvider === "local") {
+    return dictationOptions.whisper_models.some(model => model.id === activeWhisperModel && model.ready);
+  }
+  return dictationProvider === "openai" && dictationOptions.openai_ready;
+}
+
 dictateButton.addEventListener("click", async () => {
   if (dictationSession) {
     const phase = dictationSession.phase;
@@ -334,11 +396,8 @@ dictateButton.addEventListener("click", async () => {
     return;
   }
   try {
-    await refreshDictationOptions();
-    const ready = dictationProvider === "local"
-      ? dictationOptions.whisper_models.some(model => model.id === activeWhisperModel && model.ready)
-      : dictationProvider === "openai" && dictationOptions.openai_ready;
-    if (!ready) {
+    if (!dictationIsReady()) await refreshDictationOptions();
+    if (!dictationIsReady()) {
       if (!dictationDialog.open) dictationDialog.showModal();
     } else if (!busy && !dictationDialog.open && !dictationSession) {
       await startDictation(dictationProvider);

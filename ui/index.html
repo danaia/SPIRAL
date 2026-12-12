@@ -62,8 +62,13 @@
           </div>
         </div>
         <div id="dictation-meter" class="dictation-meter" aria-hidden="true" hidden>
-          <canvas id="dictation-waveform" width="280" height="32"></canvas>
-          <span id="dictation-time">0:00</span>
+          <div class="dictation-track">
+            <canvas id="dictation-waveform"></canvas>
+          </div>
+          <span class="dictation-timer">
+            <span class="dictation-indicator"></span>
+            <span id="dictation-time">0:00</span>
+          </span>
         </div>
         <div class="actions prompt-tools">
           <button id="dictate" type="button" aria-label="Dictate" title="Dictate">
