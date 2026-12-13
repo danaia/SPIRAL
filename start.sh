@@ -16,13 +16,50 @@ for dependency in pi herdr; do
     fi
 done
 
-if cargo --version >/dev/null 2>&1 && rustc --version >/dev/null 2>&1; then
+minimum_rust="$(sed -n 's/^rust-version = "\([0-9]*\.[0-9]*\)"$/\1/p' src-tauri/Cargo.toml)"
+IFS=. read -r minimum_major minimum_minor <<< "$minimum_rust"
+
+compatible_rustc() {
+    local version
+    version="$("$@" --version 2>/dev/null)" || return 1
+    [[ "$version" =~ ^rustc[[:space:]]([0-9]+)\.([0-9]+)\. ]] || return 1
+    (( BASH_REMATCH[1] > minimum_major ||
+       (BASH_REMATCH[1] == minimum_major && BASH_REMATCH[2] >= minimum_minor) ))
+}
+
+cargo_command=()
+if cargo --version >/dev/null 2>&1 && compatible_rustc rustc; then
     cargo_command=(cargo)
-elif command -v mise >/dev/null && mise x rust@stable -- cargo --version >/dev/null 2>&1; then
+elif command -v rustup >/dev/null; then
+    while read -r toolchain _; do
+        cargo_path="$(rustup which --toolchain "$toolchain" cargo 2>/dev/null)" || continue
+        toolchain_bin="${cargo_path%/*}"
+        if compatible_rustc "$toolchain_bin/rustc"; then
+            export PATH="$toolchain_bin:$PATH"
+            cargo_command=("$cargo_path")
+            break
+        fi
+    done < <(rustup toolchain list)
+fi
+
+if (( ${#cargo_command[@]} == 0 )) && command -v mise >/dev/null &&
+    mise x rust@stable -- cargo --version >/dev/null 2>&1 &&
+    compatible_rustc mise x rust@stable -- rustc; then
     cargo_command=(mise x rust@stable -- cargo)
-else
-    printf 'SPIRAL requires a working Rust toolchain with Cargo.\n' >&2
+fi
+
+if (( ${#cargo_command[@]} == 0 )); then
+    printf 'SPIRAL requires Rust %s or newer with Cargo. Install it with rustup update stable.\n' "$minimum_rust" >&2
     exit 1
+fi
+
+if [[ "$(uname -s)" == Darwin && -z "${DEVELOPER_DIR:-}" && -z "${SDKROOT:-}" ]] &&
+    ! xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 &&
+    spiral_sdk="$(DEVELOPER_DIR=/Library/Developer/CommandLineTools xcrun --sdk macosx --show-sdk-path 2>/dev/null)"; then
+    export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+    export SDKROOT="$spiral_sdk"
+    export CC="${CC:-$DEVELOPER_DIR/usr/bin/clang}"
+    export CXX="${CXX:-$DEVELOPER_DIR/usr/bin/clang++}"
 fi
 
 npm run build

@@ -390,8 +390,10 @@ async function refresh() {
   const selected = role;
   const requestedVersion = actionVersion;
   try {
-    const snapshot = await invoke("snapshot", { role: selected });
+    const dashboard = !get("workspace-dashboard").hidden;
+    const snapshot = await invoke("snapshot", { role: selected, dashboard });
     if (requestedVersion !== actionVersion) return;
+    get("workspace-dashboard").dataset.runtime = snapshot && !snapshot.agents ? "stale" : "ready";
     updateRoleActivity(snapshot);
     active = Boolean(snapshot);
     runProfiles = snapshot?.run.profiles ?? [];
@@ -421,7 +423,7 @@ async function refresh() {
     const output = get("output");
     output.hidden = !active;
     const terminal = agent ? snapshot.terminal : "";
-    if (renderedTerminal?.role !== selected || renderedTerminal.text !== terminal) {
+    if (!dashboard && (renderedTerminal?.role !== selected || renderedTerminal.text !== terminal)) {
       const position = terminalPositions[selected];
       renderTerminal(output, terminal);
       renderedTerminal = { role: selected, text: terminal };
@@ -435,6 +437,7 @@ async function refresh() {
     lastError = snapshot?.error;
   } catch (error) {
     if (requestedVersion === actionVersion) {
+      get("workspace-dashboard").dataset.runtime = "stale";
       updateRoleActivity(null);
       notice(String(error), true);
     }
@@ -461,11 +464,23 @@ async function action(callback) {
 
 get("output").addEventListener("scroll", event => {
   const output = event.currentTarget;
-  if (renderedTerminal?.role !== role) return;
+  if (get("workspace-run").hidden || renderedTerminal?.role !== role) return;
   terminalPositions[role] = {
     top: output.scrollTop,
     follow: output.scrollHeight - output.scrollTop - output.clientHeight < 25,
   };
+});
+
+document.addEventListener("spiral-workspace-tab", event => {
+  if (event.detail.dashboard) return;
+  requestAnimationFrame(() => {
+    const output = get("output");
+    const position = terminalPositions[role];
+    if (!get("workspace-run").hidden && renderedTerminal?.role === role) {
+      output.scrollTop = position.follow ? output.scrollHeight : position.top;
+    }
+  });
+  void refresh();
 });
 
 tabs.forEach((tab, index) => tab.addEventListener("click", () => {

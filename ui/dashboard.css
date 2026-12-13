@@ -1,0 +1,72 @@
+.workspace-tabs {
+  align-self: stretch;
+  display: flex;
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--line);
+}
+.workspace-tabs button {
+  min-height: 40px;
+  border: 0;
+  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+  background: transparent;
+}
+.workspace-tabs [aria-selected="true"] {
+  background: var(--success-soft);
+  color: var(--success-ink);
+  box-shadow: inset 0 -2px var(--success);
+}
+#workspace-run:not([hidden]) { display: flex; flex: 1; flex-direction: column; gap: var(--space-3); min-width: 0; min-height: 0; }
+#workspace-dashboard:not([hidden]) { display: grid; gap: var(--space-4); min-width: 0; }
+.dashboard-heading, .dashboard-panel header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.dashboard-heading { flex-wrap: wrap; }
+.dashboard-heading h2, .dashboard-panel h3 { margin: 0; font-weight: 600; }
+.dashboard-heading h2 { font-size: 23px; letter-spacing: -.04em; }
+.dashboard-heading p, .dashboard-details p, #dashboard-empty, #dashboard-graph-empty { margin: 3px 0 0; font-size: 12px; color: var(--ink-muted); }
+.dashboard-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.dashboard-controls button, .dashboard-controls select, .dashboard-details button, .dashboard-playback button { min-height: 34px; padding-inline: var(--space-3); font-size: 11px; }
+.dashboard-controls select { appearance: auto; max-width: 190px; }
+#dashboard-live[aria-pressed="true"] { background: var(--success-soft); color: var(--success-ink); border-color: transparent; }
+#dashboard-live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-inline-end: 6px; border-radius: 50%; background: currentColor; }
+.dashboard-views { display: grid; grid-template-columns: minmax(265px, 1fr) minmax(250px, 1fr); gap: var(--space-3); }
+.dashboard-panel { border: 1px solid var(--line); border-radius: var(--radius-sm); min-width: 0; overflow: hidden; background: var(--surface); }
+.dashboard-panel header { min-height: 47px; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); }
+.dashboard-panel h3 { font-size: 14px; }
+.dashboard-lanes, .dashboard-row { display: grid; grid-template-columns: 48px repeat(3, minmax(0, 1fr)); }
+.dashboard-lanes { background: var(--surface-muted); color: var(--ink-muted); font-size: 9px; font-weight: 600; padding: 8px 3px; }
+.dashboard-lanes span { padding-inline: 2px; }
+.dashboard-timeline-scroll { height: 268px; overflow: auto; }
+#dashboard-timeline { list-style: none; padding: 0; margin: 0; }
+.dashboard-row { min-height: 36px; align-items: center; border-bottom: 1px solid var(--line); padding-inline: 3px; }
+.dashboard-row:has([aria-pressed="true"]) { background: var(--success-soft); }
+.dashboard-row time { grid-column: 1; padding-inline: 2px; color: var(--ink-muted); font: 9px ui-monospace, monospace; }
+.dashboard-event { position: relative; grid-column: var(--lane); min-height: 30px; margin: 2px; padding: 4px 3px 4px 10px; border-color: transparent; border-radius: 5px; text-align: start; line-height: 1.2; font-size: 10px; overflow-wrap: anywhere; }
+.dashboard-event::before { content: ""; position: absolute; inset: 8px auto auto 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--ink-muted); }
+.dashboard-event[data-kind="check_passed"]::before, .dashboard-event[data-kind="lesson"]::before, .dashboard-event[data-kind="review"]::before { background: var(--success); }
+.dashboard-event[data-kind="repair"]::before, .dashboard-event[data-kind="check_failed"]::before { background: var(--danger); }
+.dashboard-event[aria-pressed="true"], .dashboard-node[aria-pressed="true"] { border-color: var(--success); color: var(--success-ink); }
+#dashboard-empty, #dashboard-graph-empty { padding: var(--space-4); }
+.dashboard-playback:not([hidden]) { display: flex; gap: var(--space-2); padding: var(--space-2); align-items: center; border-top: 1px solid var(--line); }
+.dashboard-playback input { min-height: 24px; padding: 0; width: 100%; appearance: auto; accent-color: var(--success); }
+#dashboard-graph { position: relative; min-height: 294px; height: calc(100% - 47px); overflow: auto; background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 14px 14px; }
+#dashboard-edges { position: absolute; top: 0; left: 0; pointer-events: none; }
+#dashboard-nodes { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 20px; padding: 18px 13px; }
+#dashboard-nodes:empty { display: none; }
+.dashboard-node { display: block; padding: 7px 8px; min-height: 46px; border-radius: 8px; text-align: start; font-size: 11px; line-height: 1.3; overflow-wrap: anywhere; }
+.dashboard-node small { display: block; color: var(--ink-muted); font-size: 9px; }
+.dashboard-node[data-kind="task"] { grid-column: 1 / -1; justify-self: center; max-width: 85%; background: var(--success-soft); }
+.dashboard-node[data-kind="lesson"] { border-color: var(--success); }
+.dashboard-details { padding-bottom: var(--space-2); }
+.dashboard-details p { margin-inline: var(--space-3); overflow-wrap: anywhere; white-space: pre-wrap; }
+#dashboard-detail { color: var(--ink); margin-block: var(--space-2); }
+.dashboard-dialog { width: min(540px, calc(100% - 32px)); max-height: calc(100% - 32px); color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-md); }
+.dashboard-dialog form { display: grid; gap: var(--space-2); }
+.dashboard-dialog h2, .dashboard-dialog p { margin: 0; }
+.dashboard-dialog p { font-size: 12px; color: var(--ink-muted); }
+.dashboard-dialog label:not(.run-option) { display: grid; gap: var(--space-1); font-size: 12px; }
+.dashboard-dialog textarea { padding: var(--space-2); border-radius: var(--radius-xs); width: 100%; }
+.dashboard-dialog .actions { justify-content: flex-end; }
+.dashboard-dialog [role="alert"] { color: var(--danger-ink); }
+.dashboard-dialog [role="alert"]:empty { display: none; }
+@media (max-width: 965px) {
+  .dashboard-views { grid-template-columns: minmax(0, 1fr); }
+}

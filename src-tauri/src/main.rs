@@ -3,6 +3,7 @@ mod audio;
 mod blender;
 mod code_workspace;
 mod dictation;
+mod glyphchain;
 mod knowledge;
 mod memory;
 mod metrics;
@@ -25,7 +26,7 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 const ROLES: [&str; 3] = ["orchestrator", "builder", "tester"];
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Run {
     id: String,
     folder: PathBuf,
@@ -40,6 +41,8 @@ struct Run {
     image_inputs: Option<[bool; 3]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     profiles: Vec<profiles::Profile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    graph: Option<glyphchain::RunConfig>,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +94,7 @@ struct App {
     gate: Mutex<()>,
     delivery_error: Mutex<Option<String>>,
     openai: Mutex<Option<OpenAi>>,
+    verification_jobs: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     dictation: dictation::Dictation,
 }
 
@@ -185,7 +189,62 @@ impl App {
         Ok(())
     }
 
+    fn dispatch_check(&self, run: &Run) {
+        if run.graph.is_none() {
+            return;
+        }
+        let directory = self.root.join(&run.id).join("checks");
+        let Ok(files) = fs::read_dir(directory) else {
+            return;
+        };
+        let Ok(mut jobs) = self.verification_jobs.lock() else {
+            return;
+        };
+        if jobs.iter().any(|job| job.starts_with(&run.id)) {
+            return;
+        }
+        for entry in files.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("request") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|id| id.to_str()) else {
+                continue;
+            };
+            if Uuid::parse_str(id).is_err() {
+                continue;
+            }
+            let receipt = path.with_extension("response");
+            if receipt.exists() {
+                continue;
+            }
+            let key = format!("{}-{id}", run.id);
+            jobs.insert(key.clone());
+            let root = self.root.clone();
+            let run = run.clone();
+            let jobs = self.verification_jobs.clone();
+            let id = id.to_owned();
+            tauri::async_runtime::spawn(async move {
+                let input = fs::read(path).map_err(err).and_then(|bytes| {
+                    serde_json::from_slice::<glyphchain::CheckRequest>(&bytes).map_err(err)
+                });
+                let result = match input {
+                    Ok(input) => glyphchain::requested_check(&root, &run, input, &id).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = save(&receipt, &result) {
+                    eprintln!("Could not persist runtime check: {error}");
+                }
+                if let Ok(mut jobs) = jobs.lock() {
+                    jobs.remove(&key);
+                }
+            });
+            break;
+        }
+    }
+
     async fn dispatch(&self, run: &Run) -> Result<bool> {
+        self.dispatch_check(run);
         let mut paths = Vec::new();
         let queue = self.root.join(&run.id).join("mail");
         for entry in fs::read_dir(&queue)
@@ -220,7 +279,94 @@ impl App {
                     ))
                 }
             };
-            let mail: Mail = serde_json::from_slice(&data).map_err(err)?;
+            let mut mail: Mail = serde_json::from_slice(&data).map_err(err)?;
+            if run.graph.is_some() {
+                if let Some(assignment) = mail
+                    .verified_assignment
+                    .clone()
+                    .filter(|_| mail.sender == "tester" && mail.recipient == "orchestrator")
+                {
+                    let report = path
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .ok_or("Invalid verification report")?;
+                    let allowed = |id: &str| {
+                        Uuid::parse_str(id.split_once('-').map(|(_, suffix)| suffix).unwrap_or(""))
+                            .is_ok()
+                            && id
+                                .split_once('-')
+                                .is_some_and(|(prefix, _)| prefix.parse::<u128>().is_ok())
+                    };
+                    if !allowed(report) || !allowed(&assignment) {
+                        return Err("Invalid verification assignment or report.".into());
+                    }
+                    let receipt = self
+                        .root
+                        .join(&run.id)
+                        .join(format!("checked-{report}.json"));
+                    let verdict: Option<Result<()>> = fs::read(&receipt)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                    match verdict {
+                        Some(Ok(())) => {}
+                        Some(Err(reason)) => {
+                            mail.recipient = "builder".into();
+                            mail.verified_assignment = None;
+                            mail.message = format!(
+                                "SPIRAL verification needs attention: {reason}\nTester report: {}",
+                                mail.message
+                            );
+                            save(&path, &mail)?;
+                            record_graph_event(
+                                &self.root,
+                                run,
+                                &format!("verification-{report}"),
+                                glyphchain::EventData {
+                                    kind: "check_failed".into(),
+                                    role: "tester".into(),
+                                    title: "Verification needs attention".into(),
+                                    detail: reason,
+                                    task: glyphchain::latest_task(&queue).unwrap_or_default(),
+                                    node: None,
+                                    parent: Some(assignment),
+                                },
+                            );
+                        }
+                        None => {
+                            let Some(task) = glyphchain::task_before(&queue, Some(&assignment))
+                            else {
+                                continue;
+                            };
+                            let key = format!("{}-{report}", run.id);
+                            let jobs = self.verification_jobs.clone();
+                            if jobs.lock().map_err(err)?.insert(key.clone()) {
+                                let root = self.root.clone();
+                                let run = run.clone();
+                                let report = report.to_owned();
+                                tauri::async_runtime::spawn(async move {
+                                    let result = glyphchain::verify(
+                                        &root,
+                                        &run,
+                                        &assignment,
+                                        &report,
+                                        &task,
+                                    )
+                                    .await;
+                                    if let Err(error) = save(&receipt, &result) {
+                                        eprintln!(
+                                            "Could not persist runtime verification: {error}"
+                                        );
+                                    }
+                                    if let Ok(mut jobs) = jobs.lock() {
+                                        jobs.remove(&key);
+                                    }
+                                });
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
             let Some(index) = ROLES.iter().position(|role| *role == mail.recipient) else {
                 continue;
             };
@@ -353,12 +499,49 @@ async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) 
         .and_then(|stem| stem.to_str())
         .ok_or("Invalid message ID")?;
     let mut prompt = format!("[SPIRAL {id} from {}]\n{}", mail.sender, mail.message);
-    if mail.sender == "user" {
-        let lessons = knowledge::recall(root, &run.folder, &mail.message);
-        if !lessons.is_empty() {
-            prompt.push_str("\n\nHistorical project outcomes (evidence to evaluate against the current task):\n");
-            prompt.push_str(&lessons);
+    let task = if mail.sender == "user" {
+        Some(id.to_owned())
+    } else {
+        path.parent().and_then(glyphchain::latest_task)
+    };
+    if let Some(task) = task.as_deref() {
+        if mail.sender == "user" {
+            record_graph_event(
+                root,
+                run,
+                &format!("task-{id}"),
+                glyphchain::EventData {
+                    kind: "task".into(),
+                    role: mail.recipient.clone(),
+                    title: "Task submitted".into(),
+                    detail: memory::clean(&mail.message, 300),
+                    task: task.into(),
+                    node: Some(task.into()),
+                    parent: None,
+                },
+            );
         }
+        let lessons = if run.graph.is_some() {
+            let root = root.to_owned();
+            let run = run.clone();
+            let task = task.to_owned();
+            let query = (mail.sender == "user").then(|| mail.message.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                glyphchain::retrieve(&root, &run, index, &task, query.as_deref())
+            })
+            .await
+            .unwrap_or_default()
+        } else if mail.sender == "user" {
+            let lessons = knowledge::recall(root, &run.folder, &mail.message);
+            if lessons.is_empty() {
+                lessons
+            } else {
+                format!("\n\nHistorical project outcomes (evidence to evaluate against the current task):\n{lessons}")
+            }
+        } else {
+            String::new()
+        };
+        prompt.push_str(&lessons);
     }
     let submitting = path.with_extension("submitting");
     match fs::rename(path, &submitting) {
@@ -391,7 +574,34 @@ async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) 
         )
     })?;
     match result {
-        Ok(_) => Ok(true),
+        Ok(_) => {
+            if mail.sender != "user" {
+                let (kind, title) = match (mail.sender.as_str(), mail.recipient.as_str()) {
+                    ("tester", "builder") => ("repair", "Repair requested"),
+                    ("tester", "orchestrator") => ("report", "Verification reported"),
+                    _ => ("handoff", "Assignment delivered"),
+                };
+                record_graph_event(
+                    root,
+                    run,
+                    &format!("handoff-{id}"),
+                    glyphchain::EventData {
+                        kind: kind.into(),
+                        role: mail.sender.clone(),
+                        title: title.into(),
+                        detail: format!(
+                            "To {} · {}",
+                            mail.recipient,
+                            memory::clean(&mail.message, 240)
+                        ),
+                        task: task.clone().unwrap_or_default(),
+                        node: Some(id.into()),
+                        parent: mail.verified_assignment.clone().or(task),
+                    },
+                );
+            }
+            Ok(true)
+        }
         Err(_) if destination == path => Ok(false),
         Err(error) => Err(format!(
             "Handoff to {} could not be confirmed: {error}",
@@ -840,7 +1050,19 @@ async fn setup(
         include_str!("workflow.mjs"),
     )
     .map_err(err)?;
-    if let Err(error) = memory::prepare(root, &directory, &run.folder, brief) {
+    if let Some(graph) = &run.graph {
+        private_dir(&directory.join("checks"))?;
+        save(
+            &directory.join("check-config.json"),
+            &json!({
+                "ids": graph.check_ids(),
+                "launcher_required": graph.launcher_required()
+            }),
+        )?;
+    }
+    if let Err(error) =
+        memory::prepare_mode(root, &directory, &run.folder, brief, run.graph.is_none())
+    {
         eprintln!("Project recall unavailable: {error}");
     }
     let shell = directory.join("pane-shell");
@@ -1107,7 +1329,9 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         blender_mcp: request.blender_mcp,
         image_inputs: Some(image_inputs),
         profiles: Vec::new(),
+        graph: None,
     };
+    run.graph = glyphchain::snapshot(&app.root, &run.folder)?;
     run.profiles = profiles::snapshot(&app.root, &app.root.join(&run.id), &request.profile_ids)?;
     let result = async {
         setup(
@@ -1120,7 +1344,17 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         )
         .await?;
         app.enqueue_user(&run, "orchestrator".into(), request.brief, request.images)?;
-        save(&app.root.join("active.json"), &run)
+        save(&app.root.join("active.json"), &run)?;
+        let _ = glyphchain::track_run(&app.root, &run);
+        if run.graph.is_some() {
+            let (root, folder) = (app.root.clone(), run.folder.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = glyphchain::import_history(&root, &folder) {
+                    eprintln!("Could not import historical knowledge: {error}");
+                }
+            });
+        }
+        Ok(())
     }
     .await;
     if result.is_err() {
@@ -1135,10 +1369,23 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
 // as links, including dangling links, and keeps executable permissions.
 fn sync_project(source: &Path, destination: &Path) -> Result<()> {
     let output = std::process::Command::new("rsync")
-        .args(["-a", "--checksum", "--delete", "--exclude=.git", "--exclude=node_modules", "--"])
-        .arg(source.join(".")).arg(destination).output().map_err(err)?;
+        .args([
+            "-a",
+            "--checksum",
+            "--delete",
+            "--exclude=.git",
+            "--exclude=node_modules",
+            "--",
+        ])
+        .arg(source.join("."))
+        .arg(destination)
+        .output()
+        .map_err(err)?;
     if !output.status.success() {
-        return Err(format!("Project copy failed: {}", String::from_utf8_lossy(&output.stderr)));
+        return Err(format!(
+            "Project copy failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
     Ok(())
 }
@@ -1158,10 +1405,15 @@ fn capture_project(source: &Path, target: &Path) -> Result<()> {
 }
 
 #[tauri::command]
-async fn revert_history(app: tauri::State<'_, App>, folder: String, checkpoint: String) -> Result<()> {
+async fn revert_history(
+    app: tauri::State<'_, App>,
+    folder: String,
+    checkpoint: String,
+) -> Result<()> {
     let _guard = app.gate.lock().await;
     let folder = fs::canonicalize(folder).map_err(err)?;
-    let entry = project_history(&app.root, &folder)?.into_iter()
+    let entry = project_history(&app.root, &folder)?
+        .into_iter()
         .find(|entry| entry.checkpoint.as_deref() == Some(&checkpoint))
         .ok_or("This entry has no project checkpoint.")?;
     let source = app.root.join(entry.checkpoint.unwrap());
@@ -1171,14 +1423,38 @@ async fn revert_history(app: tauri::State<'_, App>, folder: String, checkpoint: 
     }
     if let Some(run) = current {
         if let Err(error) = herdr(&run.id, &["server", "stop"]).await {
-            if !error.contains("not running") && !error.contains("no server") { return Err(error); }
+            if !error.contains("not running") && !error.contains("no server") {
+                return Err(error);
+            }
         }
         fs::remove_file(app.root.join("active.json")).map_err(err)?;
+        record_graph_event(
+            &app.root,
+            &run,
+            "stopped",
+            glyphchain::EventData {
+                kind: "status".into(),
+                role: "orchestrator".into(),
+                title: "Run stopped".into(),
+                detail: String::new(),
+                task: String::new(),
+                node: None,
+                parent: None,
+            },
+        );
     }
-    let backup = app.root.join("revert-backups").join(Uuid::new_v4().to_string());
+    let backup = app
+        .root
+        .join("revert-backups")
+        .join(Uuid::new_v4().to_string());
     capture_project(&folder, &backup)?;
     if let Err(error) = sync_project(&source, &folder) {
-        sync_project(&backup, &folder).map_err(|rollback| format!("{error}. Recovery failed: {rollback}. Backup: {}", backup.display()))?;
+        sync_project(&backup, &folder).map_err(|rollback| {
+            format!(
+                "{error}. Recovery failed: {rollback}. Backup: {}",
+                backup.display()
+            )
+        })?;
         return Err(error);
     }
     Ok(())
@@ -1241,7 +1517,10 @@ fn project_history(root: &Path, folder: &Path) -> Result<Vec<HistoryEntry>> {
                 }
                 let key = PathBuf::from(run.file_name()).join("checkpoints").join(id);
                 current = Some(HistoryEntry {
-                    checkpoint: root.join(&key).is_dir().then(|| key.to_string_lossy().into_owned()),
+                    checkpoint: root
+                        .join(&key)
+                        .is_dir()
+                        .then(|| key.to_string_lossy().into_owned()),
                     timestamp,
                     prompt: message.message,
                     recipient: message.recipient,
@@ -1255,9 +1534,12 @@ fn project_history(root: &Path, folder: &Path) -> Result<Vec<HistoryEntry>> {
                 let key = PathBuf::from(run.file_name()).join("checkpoints").join(id);
                 if root.join(&key).is_dir() {
                     history.push(HistoryEntry {
-                        timestamp, checkpoint: Some(key.to_string_lossy().into_owned()),
-                        prompt: "Tester report".into(), recipient: "orchestrator".into(),
-                        status: status.to_owned(), outcome: Some(message.message.clone()),
+                        timestamp,
+                        checkpoint: Some(key.to_string_lossy().into_owned()),
+                        prompt: "Tester report".into(),
+                        recipient: "orchestrator".into(),
+                        status: status.to_owned(),
+                        outcome: Some(message.message.clone()),
                     });
                 }
                 if let Some(entry) = current.as_mut() {
@@ -1317,14 +1599,95 @@ async fn knowledge_activity(
     .map_err(err)?
 }
 
+fn record_graph_event(root: &Path, run: &Run, key: &str, data: glyphchain::EventData) {
+    glyphchain::event(root, run, key, data);
+}
+
+fn dashboard_project(app: &App, folder: &str) -> Result<Option<PathBuf>> {
+    if let Some(run) = app.active()? {
+        return Ok(Some(run.folder));
+    }
+    if folder.trim().is_empty() {
+        return Ok(None);
+    }
+    let path = fs::canonicalize(folder).map_err(err)?;
+    if !path.is_dir() || path.parent().is_none() {
+        return Err("Choose a project directory.".into());
+    }
+    Ok(Some(path))
+}
+
 #[tauri::command]
-async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
+async fn dashboard_snapshot(
+    app: tauri::State<'_, App>,
+    folder: String,
+    selected: Option<String>,
+    after: i64,
+) -> Result<Option<glyphchain::Dashboard>> {
+    let Some(project) = dashboard_project(&app, &folder)? else {
+        return Ok(None);
+    };
+    let active = app
+        .active()?
+        .filter(|run| run.folder == project)
+        .map(|run| run.id);
+    let root = app.root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        glyphchain::dashboard(&root, &project, active, selected, after)
+    })
+    .await
+    .map_err(err)?
+    .map(Some)
+}
+
+#[tauri::command]
+async fn dashboard_settings(
+    app: tauri::State<'_, App>,
+    folder: String,
+    settings: glyphchain::Settings,
+) -> Result<()> {
+    let project = dashboard_project(&app, &folder)?.ok_or("Choose a project directory.")?;
+    let root = app.root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        glyphchain::save_settings(&root, &project, settings)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn dashboard_review(
+    app: tauri::State<'_, App>,
+    folder: String,
+    id: String,
+    publication: Option<(String, String)>,
+    archived: Option<bool>,
+) -> Result<()> {
+    let project = dashboard_project(&app, &folder)?.ok_or("Choose a project directory.")?;
+    let root = app.root.clone();
+    tauri::async_runtime::spawn_blocking(move || match archived {
+        Some(archived) => glyphchain::archive(&root, &project, &id, archived),
+        None => glyphchain::review(&root, &project, &id, publication),
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn snapshot(
+    app: tauri::State<'_, App>,
+    role: usize,
+    dashboard: Option<bool>,
+) -> Result<Value> {
     let Some(run) = app.active()? else {
         return Ok(Value::Null);
     };
     let pane = run.panes.get(role).ok_or("Invalid role")?;
     let agents = herdr_json(&run.id, &["agent", "list"]).await;
-    let terminal = if agents.is_ok() {
+    if let Ok(agents) = &agents {
+        glyphchain::statuses(&app.root, &run, &agents["agents"]);
+    }
+    let terminal = if agents.is_ok() && dashboard != Some(true) {
         herdr(
             &run.id,
             &[
@@ -1338,7 +1701,12 @@ async fn snapshot(app: tauri::State<'_, App>, role: usize) -> Result<Value> {
     };
     let directory = app.root.join(&run.id);
     let completion = verified_completion(&directory.join("mail"))?;
-    let launch_ready = completion.is_some() && run.folder.join("start.sh").is_file();
+    let launch_ready = completion.is_some()
+        && run
+            .graph
+            .as_ref()
+            .is_none_or(glyphchain::RunConfig::launcher_required)
+        && run.folder.join("start.sh").is_file();
     let feedback = completion
         .as_deref()
         .and_then(|id| knowledge::feedback(&directory, id));
@@ -1361,14 +1729,18 @@ async fn rate_outcome(
 ) -> Result<()> {
     let _guard = app.gate.lock().await;
     let run = app.active()?.ok_or("There is no active run.")?;
-    let directory = app.root.join(run.id);
+    let directory = app.root.join(&run.id);
     if verified_completion(&directory.join("mail"))?.as_deref() != Some(&completion) {
         return Err("This verification has been superseded.".into());
     }
     save(
         &directory.join(format!("feedback-{completion}.json")),
         &accepted,
-    )
+    )?;
+    if run.graph.is_some() {
+        glyphchain::rate(&app.root, &run, &completion, accepted)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1427,10 +1799,17 @@ async fn attach(app: tauri::State<'_, App>) -> Result<()> {
 }
 
 #[tauri::command]
-async fn launch_project(app: tauri::State<'_, App>, run_id: String, completion: String) -> Result<()> {
+async fn launch_project(
+    app: tauri::State<'_, App>,
+    run_id: String,
+    completion: String,
+) -> Result<()> {
     let _guard = app.gate.lock().await;
     let run = app.active()?.ok_or("No active run.")?;
-    if run.id != run_id || verified_completion(&app.root.join(&run.id).join("mail"))?.as_deref() != Some(&completion) {
+    if run.id != run_id
+        || verified_completion(&app.root.join(&run.id).join("mail"))?.as_deref()
+            != Some(&completion)
+    {
         return Err("This completion has been superseded.".into());
     }
     if !run.folder.join("start.sh").is_file() {
@@ -1571,9 +1950,11 @@ fn main() {
                 gate: Mutex::new(()),
                 delivery_error: Mutex::new(None),
                 openai: Mutex::new(None),
+                verification_jobs: Default::default(),
                 dictation: dictation::Dictation::default(),
             });
             let handle = handle.handle().clone();
+            glyphchain::connect_dashboard(handle.clone());
             tauri::async_runtime::spawn(async move {
                 let app = handle.state::<App>();
                 let mut poll = time::interval(MAIL_INTERVAL);
@@ -1616,6 +1997,9 @@ fn main() {
             history,
             revert_history,
             knowledge_activity,
+            dashboard_snapshot,
+            dashboard_settings,
+            dashboard_review,
             code_workspace::open_code_project,
             code_workspace::list_code_directory,
             code_workspace::read_code_file,
@@ -1662,7 +2046,10 @@ mod tests {
         assert!(result.status.success());
         assert_eq!(
             String::from_utf8(result.stdout).map_err(err)?,
-            format!("{}\n{argument}", project.canonicalize().map_err(err)?.display())
+            format!(
+                "{}\n{argument}",
+                project.canonicalize().map_err(err)?.display()
+            )
         );
         assert!(!path.exists());
         Ok(())
@@ -1770,6 +2157,138 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "uses the configured Qwen server and temporary Git projects for both profiles"]
+    fn live_glyphchain_verification() -> Result<()> {
+        tauri::async_runtime::block_on(async {
+            let root = tempfile::tempdir().map_err(err)?;
+            let root = root.path().canonicalize().map_err(err)?;
+            let app = App {
+                root: root.clone(),
+                gate: Mutex::new(()),
+                delivery_error: Mutex::new(None),
+                openai: Mutex::new(None),
+                verification_jobs: Default::default(),
+                dictation: dictation::Dictation::default(),
+            };
+            for (profile, target, content) in [
+                ("vue3-pinia-flask-bun", "web-note.txt", "flask-fixture"),
+                (profiles::RUST_VULKAN, "engine-note.txt", "vulkan-fixture"),
+            ] {
+                let folder = root.join(profile);
+                private_dir(&folder)?;
+                let git = |args: &[&str]| -> Result<()> {
+                    let output = std::process::Command::new("git")
+                        .current_dir(&folder)
+                        .args(args)
+                        .output()
+                        .map_err(err)?;
+                    if output.status.success() {
+                        Ok(())
+                    } else {
+                        Err(String::from_utf8_lossy(&output.stderr).into())
+                    }
+                };
+                git(&["init", "-q"])?;
+                if profile == profiles::RUST_VULKAN {
+                    fs::write(
+                        folder.join("Cargo.lock"),
+                        "[[package]]\nname = \"ash\"\nversion = \"0.38.0\"\n",
+                    )
+                    .map_err(err)?;
+                } else {
+                    fs::write(folder.join("package-lock.json"), r#"{"packages":{"node_modules/vue":{"version":"3.5.1"},"node_modules/pinia":{"version":"3.0.1"}}}"#).map_err(err)?;
+                    fs::write(folder.join("requirements.txt"), "Flask==3.1.0\n").map_err(err)?;
+                }
+                git(&["add", "."])?;
+                git(&[
+                    "-c",
+                    "user.name=SPIRAL Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "-qm",
+                    "baseline",
+                ])?;
+                glyphchain::save_settings(&root, &folder, serde_json::from_value(json!({
+                    "enabled": true, "vulkan_sdk": "1.4.321.1",
+                    "checks": [{"id":"content","program":"/usr/bin/grep","args":["-Fx",content,target]}]
+                })).map_err(err)?)?;
+                let mut run = Run {
+                    id: format!("spiral-{}", Uuid::new_v4().simple()),
+                    folder: folder.clone(),
+                    model: None,
+                    selections: Some(std::array::from_fn(|_| ModelChoice {
+                        provider: Provider::Local,
+                        model: "qwen/qwen4-35b-a3b".into(),
+                    })),
+                    panes: Default::default(),
+                    blender_mcp: false,
+                    image_inputs: Some([false; 3]),
+                    profiles: Vec::new(),
+                    graph: glyphchain::snapshot(&root, &folder)?,
+                };
+                run.profiles = profiles::snapshot(&root, &root.join(&run.id), &[profile.into()])?;
+                let scenario = format!(
+                    "This is a targeted SPIRAL workflow smoke test. Delegate to builder to create {target} containing exactly {content}, then have Tester run the approved content check and report verification. No application or launcher changes are needed."
+                );
+                let result = async {
+                    setup(
+                        &root,
+                        &mut run,
+                        "http://100.102.192.7:1234/v1",
+                        None,
+                        &scenario,
+                        false,
+                    )
+                    .await?;
+                    save(&root.join("active.json"), &run)?;
+                    app.enqueue_user(&run, "orchestrator".into(), scenario, Vec::new())?;
+                    let queue = root.join(&run.id).join("mail");
+                    time::timeout(Duration::from_secs(120), async {
+                        loop {
+                            app.dispatch(&run).await?;
+                            if let Some(report) = verified_completion(&queue)? {
+                                println!("{profile}: runtime verification completed for {report}");
+                                break;
+                            }
+                            time::sleep(Duration::from_millis(150)).await;
+                        }
+                        Ok::<_, String>(())
+                    })
+                    .await
+                    .map_err(err)??;
+                    let conn = glyphchain::db(&root)?;
+                    let lesson: String = conn
+                        .query_row(
+                            "SELECT lesson FROM lesson_evidence WHERE run=?1 LIMIT 1",
+                            [&run.id],
+                            |row| row.get(0),
+                        )
+                        .map_err(err)?;
+                    glyphchain::review(
+                        &root,
+                        &folder,
+                        &lesson,
+                        Some((
+                            "Exact file verification".into(),
+                            "Check the complete fixture line.".into(),
+                        )),
+                    )?;
+                    assert_eq!(
+                        fs::read_to_string(folder.join(target)).map_err(err)?.trim(),
+                        content
+                    );
+                    Ok::<_, String>(())
+                }
+                .await;
+                let _ = herdr(&run.id, &["server", "stop"]).await;
+                result?;
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     #[ignore = "requires Pi, Herdr and access to the configured LM Studio server"]
     fn live_delegation() {
         tauri::async_runtime::block_on(async {
@@ -1781,6 +2300,7 @@ mod tests {
                 gate: Mutex::new(()),
                 delivery_error: Mutex::new(None),
                 openai: Mutex::new(None),
+                verification_jobs: Default::default(),
                 dictation: dictation::Dictation::default(),
             };
             let mut run = Run {
@@ -1795,6 +2315,7 @@ mod tests {
                 blender_mcp: false,
                 image_inputs: Some([false; 3]),
                 profiles: Vec::new(),
+                graph: None,
             };
             let began = time::Instant::now();
             let result: Result<()> = async {

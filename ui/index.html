@@ -6,10 +6,12 @@
   <title>SPIRAL</title>
   <link rel="stylesheet" href="pebble-tokens.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="dashboard.css">
   <link rel="stylesheet" href="code-workspace.css">
   <script src="terminal.js" defer></script>
   <script src="dictation.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="dashboard.js" defer></script>
   <script src="attachments.js" defer></script>
   <script src="code-workspace.js" defer></script>
 </head>
@@ -127,6 +129,11 @@
             </span>
           </div>
       </header>
+      <div class="workspace-tabs" role="tablist" aria-label="Workspace view">
+        <button type="button" id="workspace-run-tab" role="tab" aria-selected="true" aria-controls="workspace-run">Run</button>
+        <button type="button" id="workspace-dashboard-tab" role="tab" aria-selected="false" aria-controls="workspace-dashboard" tabindex="-1">Dashboard</button>
+      </div>
+      <section id="workspace-run" role="tabpanel" aria-labelledby="workspace-run-tab">
       <div class="roles" aria-label="Agent roles">
         <button data-role="0" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6v5H9zM5 16v-4h14v4m-7-8v4M2 16h6v5H2zm14 0h6v5h-6z"/></svg>Orchestrator</button>
         <button data-role="1" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 17 11-11 4 4L7 21zm9-12 3-3 7 7-3 3z"/></svg>Builder</button>
@@ -138,8 +145,78 @@
         <div class="empty" id="empty">Start a run to see agent output</div>
         <pre id="output" tabindex="0" aria-label="Agent terminal output" hidden></pre>
       </div>
+      </section>
+      <section id="workspace-dashboard" role="tabpanel" aria-labelledby="workspace-dashboard-tab" hidden>
+        <div class="dashboard-heading">
+          <div>
+            <h2>Run activity</h2>
+            <p id="dashboard-status" role="status">Choose a work folder to view its activity.</p>
+          </div>
+          <div class="dashboard-controls">
+            <button id="dashboard-live" type="button" aria-pressed="true">Live</button>
+            <select id="dashboard-replay" aria-label="Replay a recent run"><option value="">Recent runs</option></select>
+            <button id="dashboard-settings-open" type="button" disabled>Settings</button>
+          </div>
+        </div>
+        <div class="dashboard-views">
+          <section class="dashboard-panel" aria-labelledby="dashboard-timeline-title">
+            <header><h3 id="dashboard-timeline-title">Activity timeline</h3></header>
+            <div class="dashboard-lanes" aria-hidden="true"><span>Time</span><span>Orchestrator</span><span>Builder</span><span>Tester</span></div>
+            <div class="dashboard-timeline-scroll">
+              <ol id="dashboard-timeline" aria-label="Recorded run events"></ol>
+              <p id="dashboard-empty">Events appear here when a run starts.</p>
+            </div>
+            <div class="dashboard-playback" id="dashboard-playback" hidden>
+              <button type="button" id="dashboard-previous" aria-label="Previous event">←</button>
+              <input type="range" id="dashboard-scrubber" min="0" max="0" value="0" aria-label="Replay position">
+              <button type="button" id="dashboard-next" aria-label="Next event">→</button>
+            </div>
+          </section>
+          <section class="dashboard-panel" aria-labelledby="dashboard-graph-title">
+            <header><h3 id="dashboard-graph-title">Knowledge graph</h3></header>
+            <div id="dashboard-graph">
+              <canvas id="dashboard-edges" aria-hidden="true"></canvas>
+              <div id="dashboard-nodes"></div>
+              <p id="dashboard-graph-empty">Task, memory, and verification links appear as SPIRAL records them.</p>
+            </div>
+          </section>
+        </div>
+        <section class="dashboard-panel dashboard-details" aria-labelledby="dashboard-detail-title">
+          <header>
+            <h3 id="dashboard-detail-title">Event details</h3>
+            <button id="dashboard-review-open" type="button" hidden>Review lesson</button>
+          </header>
+          <p id="dashboard-detail-meta" hidden></p>
+          <p id="dashboard-detail">Select an event or a graph node to inspect it.</p>
+        </section>
+      </section>
     </section>
   </main>
+  <dialog id="dashboard-settings-dialog" class="dashboard-dialog" aria-labelledby="dashboard-settings-title">
+    <form id="dashboard-settings-form">
+      <h2 id="dashboard-settings-title">Project knowledge settings</h2>
+      <p>Graph mode and approved checks apply at the start of the next run.</p>
+      <label class="run-option"><input id="dashboard-enabled" type="checkbox"> Enable graph recall and runtime verification</label>
+      <label class="run-option"><input id="dashboard-launcher" type="checkbox"> Require a launcher check</label>
+      <label>Approved checks (JSON)<textarea id="dashboard-checks" rows="6" spellcheck="false" placeholder='[{"id":"test","program":"/absolute/path/to/cargo","args":["test"]}]'></textarea></label>
+      <label>Additional source files to fingerprint <textarea id="dashboard-inputs" rows="2" spellcheck="false" placeholder="Paths relative to the work folder, one per line"></textarea></label>
+      <label>Vulkan SDK version <input id="dashboard-sdk" placeholder="1.4.321.1"></label>
+      <label>Local model ID <input id="dashboard-model" placeholder="qwen/qwen4-35b-a3b"></label>
+      <label>Tokenizer JSON path <input id="dashboard-tokenizer" placeholder="/absolute/path/to/tokenizer.json"></label>
+      <p id="dashboard-settings-error" role="alert"></p>
+      <div class="actions"><button type="button" data-dashboard-close="dashboard-settings-dialog">Cancel</button><button type="submit" class="primary">Save settings</button></div>
+    </form>
+  </dialog>
+  <dialog id="dashboard-review-dialog" class="dashboard-dialog" aria-labelledby="dashboard-review-title">
+    <form id="dashboard-review-form">
+      <h2 id="dashboard-review-title">Review a lesson for sharing</h2>
+      <p>Write the generalized wording that compatible projects will see. Keep project names, paths, code, and raw evidence out of the published lesson.</p>
+      <label>Reusable problem<textarea id="dashboard-problem" rows="2" maxlength="360" required></textarea></label>
+      <label>Reusable approach<textarea id="dashboard-approach" rows="3" maxlength="560" required></textarea></label>
+      <p id="dashboard-review-error" role="alert"></p>
+      <div class="actions"><button type="button" data-dashboard-close="dashboard-review-dialog">Cancel</button><button id="dashboard-revoke" type="button">Revoke sharing</button><button id="dashboard-archive" type="button">Archive</button><button id="dashboard-restore" type="button" hidden>Restore privately</button><button id="dashboard-approve" type="submit" class="primary">Approve sharing</button></div>
+    </form>
+  </dialog>
   <dialog id="code-workspace" aria-labelledby="code-title">
     <header class="code-header">
       <button id="close-code" type="button" autofocus>
