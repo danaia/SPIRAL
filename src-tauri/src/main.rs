@@ -320,7 +320,11 @@ impl App {
                     match verdict {
                         Some(Ok(())) => {}
                         Some(Err(reason)) => {
-                            mail.recipient = "builder".into();
+                            let runtime_blocked =
+                                reason.starts_with("Browser verification blocked.");
+                            if !runtime_blocked {
+                                mail.recipient = "builder".into();
+                            }
                             mail.verified_assignment = None;
                             mail.message = format!(
                                 "SPIRAL verification needs attention: {reason}\nTester report: {}",
@@ -378,6 +382,14 @@ impl App {
                         }
                     }
                 }
+            }
+            if run.graph.is_some()
+                && mail.sender == "tester"
+                && mail.recipient == "orchestrator"
+                && mail.verified_assignment.is_none()
+                && !glyphchain::learning::handle_blocker(self, run, &queue, &mut mail).await?
+            {
+                continue;
             }
             if run.graph.is_some() && mail.sender == "orchestrator" && mail.recipient == "builder" {
                 if let Some(task) = glyphchain::latest_task(&queue) {
@@ -585,6 +597,23 @@ async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) 
             String::new()
         };
         prompt.push_str(&lessons);
+        if run.graph.as_ref().is_some_and(|g| g.automatic())
+            && matches!(mail.recipient.as_str(), "builder" | "tester")
+        {
+            if let Some(note) = path
+                .parent()
+                .and_then(|queue| glyphchain::browser_instructions(queue, task))
+            {
+                prompt.push_str(&format!("\n\nRequired browser evidence. {note}"));
+            }
+        }
+        if run.graph.is_some()
+            && mail.sender == "tester"
+            && mail.recipient == "orchestrator"
+            && mail.verified_assignment.is_some()
+        {
+            prompt.push_str("\nSPIRAL confirmed verification on the current files.");
+        }
     }
     let submitting = path.with_extension("submitting");
     match fs::rename(path, &submitting) {
@@ -621,7 +650,10 @@ async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) 
             if mail.sender != "user" {
                 let (kind, title) = match (mail.sender.as_str(), mail.recipient.as_str()) {
                     ("tester", "builder") => ("repair", "Repair requested"),
-                    ("tester", "orchestrator") => ("report", "Verification reported"),
+                    ("tester", "orchestrator") if mail.verified_assignment.is_none() => {
+                        ("blocked", "Verification blocked")
+                    }
+                    ("tester", "orchestrator") => ("report", "Verification accepted"),
                     _ => ("handoff", "Assignment delivered"),
                 };
                 record_graph_event(
@@ -639,7 +671,19 @@ async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) 
                         ),
                         task: task.clone().unwrap_or_default(),
                         node: Some(id.into()),
-                        parent: mail.verified_assignment.clone().or(task),
+                        parent: mail
+                            .verified_assignment
+                            .clone()
+                            .or_else(|| {
+                                if kind == "blocked" {
+                                    fs::read(path.with_file_name("verification-assignment.json"))
+                                        .ok()
+                                        .and_then(|b| serde_json::from_slice(&b).ok())
+                                } else {
+                                    None
+                                }
+                            })
+                            .or(task),
                     },
                 );
             }
@@ -760,7 +804,7 @@ async fn start_role_if_available(root: &Path, run: &Run, index: usize) -> Result
 
 async fn start_role(root: &Path, run: &Run, index: usize) -> Result<()> {
     let instruction = match index {
-        0 => "Coordinate this software task. For a work request, your action is to call delegate once with recipient builder and a focused assignment including acceptance checks. Builder delegates verification to tester. Leave implementation and verification to those roles. On a tester report, summarize what passed or what remains.",
+        0 => "Coordinate this software task. For a work request, your action is to call delegate once with recipient builder and a focused assignment including acceptance checks. Builder delegates verification to tester. Leave implementation and verification to those roles. Never declare success on a blocked report. Request the missing check or state what remains unverified.",
         1 => "Implement the assignment in this project. Preserve unrelated work. Run targeted checks. After edits and checks finish, call delegate by itself to hand tester a concise summary and exact check commands. Send real blockers to orchestrator.",
         _ => "Independently run the requested project checks. Do not edit files. After all checks pass, call report_verification by itself with the checks and results. If a check fails, use delegate to send the actionable failure to builder. If checks cannot run, use delegate to tell orchestrator what is blocked. A plain text reply does not deliver your report.",
     };
@@ -1113,6 +1157,7 @@ async fn setup(
             &directory.join("check-config.json"),
             &json!({
                 "ids": graph.check_ids(),
+                "project": run.folder,
                 "automatic": graph.automatic(),
                 "launcher_required": graph.launcher_required()
             }),
@@ -1372,7 +1417,9 @@ async fn ensure_repository(folder: &Path) -> Result<()> {
 }
 
 fn automatic_advisor(models: Vec<String>) -> Option<ModelChoice> {
-    // Use an available full-size ChatGPT model. Never opt into metered API calls.
+    // Prefer the requested release even when the provider adds a newer family.
+    // Fall back only within the signed-in ChatGPT catalog.
+    const PREFERRED: &str = "gpt-6.3-astra";
     let model = models
         .iter()
         .filter(|m| {
@@ -1384,6 +1431,8 @@ fn automatic_advisor(models: Vec<String>) -> Option<ModelChoice> {
         .max_by_key(|m| {
             let version = m.trim_start_matches("gpt-").split('-').next().unwrap_or("");
             (
+                m.as_str() == PREFERRED,
+                m.ends_with("-astra"),
                 version
                     .split('.')
                     .map(|v| v.parse::<u32>().unwrap_or(0))
@@ -1849,6 +1898,21 @@ fn validate_reset(app: &App, confirmation: &str) -> Result<()> {
 }
 
 #[tauri::command]
+async fn project_learning_settings(
+    app: tauri::State<'_, App>,
+    folder: String,
+) -> Result<Option<glyphchain::Settings>> {
+    let Some(project) = dashboard_project(&app, &folder)? else {
+        return Ok(None);
+    };
+    let root = app.root.clone();
+    tauri::async_runtime::spawn_blocking(move || glyphchain::project_settings(&root, &project))
+        .await
+        .map_err(err)?
+        .map(Some)
+}
+
+#[tauri::command]
 async fn dashboard_settings(
     app: tauri::State<'_, App>,
     folder: String,
@@ -2305,6 +2369,7 @@ fn main() {
             revert_history,
             knowledge_activity,
             dashboard_snapshot,
+            project_learning_settings,
             dashboard_settings,
             clear_all_memory,
             glyphchain::global::global_learning,
@@ -2479,6 +2544,30 @@ mod tests {
         assert_eq!(definition["maxTokens"], 16_384);
         assert_eq!(compaction["reserveTokens"], 27_306);
         assert_eq!(compaction["keepRecentTokens"], 6_000);
+    }
+
+    #[test]
+    fn guidance_prefers_astra_63_only_when_listed() {
+        for (ids, expected) in [
+            (
+                vec![
+                    "gpt-6.2-astra",
+                    "gpt-6.3-astra",
+                    "gpt-7-sol",
+                    "gpt-6.4-astra",
+                ],
+                "gpt-6.3-astra",
+            ),
+            (
+                vec!["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-sol"],
+                "gpt-6.2-astra",
+            ),
+            (vec!["gpt-6-sol"], "gpt-6-sol"),
+        ] {
+            let selection = automatic_advisor(ids.into_iter().map(String::from).collect()).unwrap();
+            assert!(selection.provider == Provider::Chatgpt);
+            assert_eq!(selection.model, expected);
+        }
     }
 
     #[test]

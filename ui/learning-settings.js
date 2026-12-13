@@ -40,7 +40,7 @@
       : tokenizer || glyph ? model + " can use up to three relevant lessons per task."
       : "Add the model’s tokenizer file below or choose the shorter G1 format to use past lessons.";
     get("settings-guidance").textContent = !learning ? "Learning is paused." : config.guidance_off ? "Off. You can turn this on in Models." :
-      (config.advisor ? "Selected model · " + config.advisor.model + ". " : "Automatic. Sign in with ChatGPT in Models to use it. ") +
+      (config.advisor ? "Selected model · " + config.advisor.model + ". " : "Automatic prefers Astra 6.3 when you’re signed in to ChatGPT. ") +
       "After two failed attempts, SPIRAL can share part of the task and test results to ask for help once.";
     get("add-check").disabled = list.children.length >= 12;
   }
