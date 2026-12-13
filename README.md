@@ -4,12 +4,14 @@ SPIRAL is a standalone Linux desktop console for delegating a local coding task 
 
 ## Run locally
 
-Install Rust, Node.js with npm, the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/), [Pi Dev](https://pi.dev/), and [Herdr](https://herdr.dev/). Building from source also requires CMake, a C++ compiler, and libclang for the bundled Whisper runtime. The app discovers `pi` and `herdr` on its executable search path. Connect to the tailnet before starting a run.
+Install Rust 1.94 or newer, Node.js with npm, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/), [Pi Dev](https://pi.dev/), and [Herdr](https://herdr.dev/). Building from source also requires CMake, a C++ compiler, and libclang for the bundled Whisper runtime. The app discovers `pi` and `herdr` on its executable search path. Connect to the tailnet before starting a run.
 
 ```sh
 npm ci
 ./start.sh
 ```
+
+If the Rust compiler on `PATH` is too old, `start.sh` looks for a compatible installed rustup toolchain.
 
 SPIRAL prefers the tools in `$XDG_DATA_HOME/spiral-runtime/node_modules/.bin`, using `~/.local/share` as the default data directory. To provide a dedicated Pi and Node.js runtime, run:
 
@@ -55,8 +57,28 @@ Attach up to four PNG, JPEG, or WebP images per prompt using **Attach images…*
 
 ## Outcome learning
 
-SPIRAL builds a local knowledge graph for each work folder from delivered handoffs. Task concepts link to builder approaches and tester outcomes. A linked verification adds positive reward, and a tester request for repair adds negative reward. After verification, choose **Worked** or **Didn’t work** to rate the result. Your rating replaces the automatic reward with a stronger signal. You can change it while that completion is current.
+With graph mode disabled, SPIRAL builds a local knowledge graph for each work folder from delivered handoffs. Task concepts link to builder approaches and tester outcomes. A linked verification adds positive reward, and a tester request for repair adds negative reward. After verification, choose **Worked** or **Didn’t work** to rate the result. Your rating replaces the automatic reward with a stronger signal. You can change it while that completion is current.
 
 Select the brain icon beside **Models** to open **Project memory**. The drawer shows recent outcomes first for the active run’s work folder, or the folder selected in Run setup when no run is active. Expand an outcome to read its task and tester evidence. New outcomes and ratings appear while the drawer is open.
 
 For each new brief or follow-up, SPIRAL ranks related approaches using term overlap and accumulated signed rewards. The receiving role sees up to one successful example and one failure with their reported evidence. The graph uses existing run history and saved feedback, so earlier runs with project metadata participate automatically. Learning happens locally. Retrieved excerpts accompany the prompt to its selected model.
+
+### Live Dashboard and verified graph mode
+
+Open **Dashboard** in the Run workspace to follow agent status, handoffs, checks, and learning events. Select a timeline event or graph node to inspect its recorded details. **Recent runs** replays up to ten instrumented runs for the selected work folder.
+
+To enable verified learning, choose the project folder, open **Dashboard → Settings**, and add the checks the Tester can request. Checks execute in the work folder using the approved executable and arguments. For example, use the absolute path to Cargo with a check like this:
+
+```json
+[
+  { "id": "test", "program": "/absolute/path/to/cargo", "args": ["test"] }
+]
+```
+
+Enable graph mode and start a new run. The project needs a Git worktree with an initial commit. SPIRAL fingerprints tracked files, non-ignored files, and any additional source files listed in settings. For a runnable project, enable **Require a launcher check** and mark one approved check with `"launcher": true`.
+
+For recall, enter the configured local model ID and a matching Hugging Face-format `tokenizer.json` path. SPIRAL snapshots this configuration at run start. Recall uses at most three lessons and 700 tokens, including its heading. Roles without a matching tokenizer receive no graph recall.
+
+After verification, select the **Verified lesson candidate** event and write the generalized problem and approach under **Review lesson**. Approval lets another work folder retrieve that wording only with the same supported profile and exact dependency versions. The Vue/Flask pilot reads Vue and Pinia from `package-lock.json` or `bun.lock`, and Flask from an exact pin in `requirements.txt`. The Rust/Vulkan pilot reads bindings from `Cargo.lock` and the exact SDK version from settings. Unknown versions or ambiguous profiles keep the lesson private. The Dashboard can revoke sharing or archive a superseded lesson while retaining its evidence. A rejected outcome removes that lesson from recall.
+
+The graph uses plain-English recall while the GlyphChain format is evaluated. To rerun the synthetic index benchmark, run `cargo test --locked --manifest-path src-tauri/Cargo.toml indexed_retrieval_benchmark -- --ignored --nocapture`.

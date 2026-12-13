@@ -90,6 +90,34 @@ export default function register(pi) {
   });
 
   if (sender === "tester") {
+    const checkDirectory = join(folder, "..", "checks");
+    let configuredChecks;
+    try { configuredChecks = JSON.parse(readFileSync(join(folder, "..", "check-config.json"), "utf8")).ids; } catch {}
+    if (configuredChecks?.length) {
+      pi.registerTool({
+        name: "run_project_check",
+        label: "Run project check",
+        description: "Ask SPIRAL to execute an approved project check and capture its exit status and source fingerprint.",
+        parameters: Type.Object({ check_id: Type.Union(configuredChecks.map(id => Type.Literal(id))) }),
+        async execute(_id, { check_id }, signal) {
+          const assignment = JSON.parse(readFileSync(join(folder, "verification-assignment.json"), "utf8"));
+          const file = join(checkDirectory, randomUUID());
+          writeFileSync(file + ".tmp", JSON.stringify({ assignment, check_id }), { mode: 0o600 });
+          renameSync(file + ".tmp", file + ".request");
+          const start = Date.now();
+          while (!signal?.aborted && Date.now() - start < 75_000) {
+            try {
+              const receipt = JSON.parse(readFileSync(file + ".response", "utf8"));
+              return { content: [{ type: "text", text: receipt.Ok ?? `Check failed: ${receipt.Err}` }], details: { passed: receipt.Ok !== undefined } };
+            } catch (error) {
+              if (error.code !== "ENOENT") throw error;
+            }
+            await new Promise(resolve => setTimeout(resolve, 200));
+          }
+          throw new Error("SPIRAL did not return a check result before the request ended.");
+        },
+      });
+    }
     pi.registerTool({
       name: "report_verification",
       label: "Report verification",

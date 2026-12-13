@@ -39,7 +39,28 @@ pub(super) struct Work {
     recall: String,
 }
 
+#[cfg(test)]
 pub(super) fn prepare(root: &Path, directory: &Path, project: &Path, brief: &str) -> Result<()> {
+    prepare_mode(root, directory, project, brief, true)
+}
+
+pub(super) fn prepare_mode(
+    root: &Path,
+    directory: &Path,
+    project: &Path,
+    brief: &str,
+    legacy: bool,
+) -> Result<()> {
+    if !legacy {
+        return save(
+            &directory.join("run-memory.json"),
+            &Work {
+                project: project.to_owned(),
+                brief: clean(brief, 1200),
+                recall: String::new(),
+            },
+        );
+    }
     let mut candidates = Vec::new();
     let terms = keywords(brief);
     let mut runs: Vec<_> = fs::read_dir(root)
