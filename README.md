@@ -13,6 +13,8 @@ npm ci
 
 If the Rust compiler on `PATH` is too old, `start.sh` looks for a compatible installed rustup toolchain.
 
+On macOS, `./start.sh` builds and opens `src-tauri/target/debug/bundle/macos/SPIRAL.app`. You can reopen that bundle from Finder or the Dock.
+
 SPIRAL prefers the tools in `$XDG_DATA_HOME/spiral-runtime/node_modules/.bin`, using `~/.local/share` as the default data directory. To provide a dedicated Pi and Node.js runtime, run:
 
 ```sh
