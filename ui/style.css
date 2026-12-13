@@ -79,12 +79,13 @@ button, input, select {
 }
 .dictation-ready { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--success-ink); font-size: 13px; }
 .dictation-meter {
-  --waveform-surface: #fcf8fc;
-  --waveform-border: #e9dce8;
-  --waveform-guide: #d9cbdc;
-  --waveform-start: #9170bd;
-  --waveform-middle: #b84983;
-  --waveform-end: #c43c55;
+  --waveform-surface: #f4f3fc;
+  --waveform-border: #e0ddef;
+  --waveform-guide: #dedbed;
+  --waveform-blue: #2696bd;
+  --waveform-violet: #7560d7;
+  --waveform-pink: #c75697;
+  --waveform-live: #bf4369;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -92,19 +93,20 @@ button, input, select {
   padding: 5px var(--space-3);
   border: var(--stroke-hair) solid var(--waveform-border);
   border-radius: var(--radius-lg);
-  background: linear-gradient(110deg, var(--surface) 0%, var(--waveform-surface) 100%);
+  background: radial-gradient(ellipse at 50% 55%, var(--waveform-surface), var(--surface) 86%);
   color: var(--ink);
 }
 :root[data-theme="dark"] .dictation-meter {
-  --waveform-surface: #241c29;
-  --waveform-border: #433448;
-  --waveform-guide: #504154;
-  --waveform-start: #ac87e3;
-  --waveform-middle: #e67db9;
-  --waveform-end: #ff8597;
+  --waveform-surface: #202439;
+  --waveform-border: #38384c;
+  --waveform-guide: #303348;
+  --waveform-blue: #68d7eb;
+  --waveform-violet: #a38aff;
+  --waveform-pink: #f392cd;
+  --waveform-live: #fa89a6;
 }
 .dictation-track { position: relative; overflow: hidden; min-width: 0; }
-.dictation-meter canvas { display: block; width: 100%; height: 44px; }
+.dictation-meter canvas { display: block; width: 100%; height: 58px; }
 .dictation-timer {
   display: flex;
   align-items: center;
@@ -121,7 +123,7 @@ button, input, select {
   background: var(--waveform-guide);
 }
 .dictation-meter[data-phase="recording"] .dictation-indicator {
-  background: var(--waveform-end);
+  background: var(--waveform-live);
   box-shadow: 0 0 0 3px var(--waveform-border);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -131,22 +133,22 @@ button, input, select {
     inset: calc(50% - 1px) auto auto 0;
     width: 100%;
     height: 2px;
-    background: linear-gradient(90deg, transparent 28%, var(--waveform-middle) 50%, transparent 72%);
-    animation: dictation-opening 1.2s ease-in-out infinite;
+    background: linear-gradient(90deg, transparent 28%, var(--waveform-violet) 50%, transparent 72%);
+    animation: dictation-opening 2.8s ease-in-out infinite alternate;
     pointer-events: none;
   }
   @keyframes dictation-opening {
-    from { transform: translateX(-74%); opacity: .35; }
-    50% { opacity: .9; }
-    to { transform: translateX(74%); opacity: .35; }
+    from { transform: scaleX(.5); opacity: .35; }
+    to { transform: scaleX(1.12); opacity: .8; }
   }
 }
 @media (forced-colors: active) {
   :root .dictation-meter {
     --waveform-guide: GrayText;
-    --waveform-start: CanvasText;
-    --waveform-middle: CanvasText;
-    --waveform-end: CanvasText;
+    --waveform-blue: CanvasText;
+    --waveform-violet: CanvasText;
+    --waveform-pink: CanvasText;
+    --waveform-live: CanvasText;
   }
 }
 #dictation-status { color: var(--ink-muted); font-size: 12px; overflow-wrap: anywhere; }

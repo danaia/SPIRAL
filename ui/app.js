@@ -76,7 +76,14 @@ function renderProfiles() {
       input.type = "radio";
       input.name = "skill";
       input.value = id;
-      input.addEventListener("change", () => { selectedProfiles = new Set([id]); renderProfiles(); });
+      input.addEventListener("change", () => {
+        selectedProfiles = new Set([id]);
+        renderProfiles();
+        packPromptDialog.close();
+      });
+      input.addEventListener("click", () => {
+        if (selectedProfiles.has(id)) packPromptDialog.close();
+      });
       label.append(input, document.createTextNode(name));
       const remove = document.createElement("button");
       remove.type = "button";
