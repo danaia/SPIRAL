@@ -626,7 +626,14 @@ async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) 
             ))
         }
     }
-    if mail.sender == "builder" && mail.recipient == "tester" {
+    // A direct user request must replace any previous verification marker.
+    // Only the next Builder handoff can supply evidence for this new task.
+    if mail.recipient == "tester"
+        && (mail.sender == "builder" || (mail.sender == "user" && run.graph.is_some()))
+    {
+        if mail.sender == "user" {
+            prompt.push_str("\n\nThis is a new user follow-up. For a change or fresh verification, delegate the request to Builder for a new handoff. Do not report verification against previous work.");
+        }
         let marker = path.with_file_name("verification-assignment.json");
         if let Err(error) = save(&marker, &id) {
             fs::rename(&submitting, path).map_err(err)?;
@@ -649,6 +656,11 @@ async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) 
         Ok(_) => {
             if mail.sender != "user" {
                 let (kind, title) = match (mail.sender.as_str(), mail.recipient.as_str()) {
+                    ("tester", "builder")
+                        if run.graph.is_some() && mail.verified_assignment.is_none() =>
+                    {
+                        ("handoff", "Follow-up sent to Builder")
+                    }
                     ("tester", "builder") => ("repair", "Repair requested"),
                     ("tester", "orchestrator") if mail.verified_assignment.is_none() => {
                         ("blocked", "Verification blocked")
