@@ -140,7 +140,7 @@ impl App {
         }
     }
 
-    fn enqueue(&self, run: &Run, mail: &Mail) -> Result<()> {
+    fn enqueue(root: &Path, run: &Run, mail: &Mail) -> Result<()> {
         if !ROLES.contains(&mail.recipient.as_str())
             || mail.message.trim().is_empty()
             || mail.message.len() > 48_000
@@ -148,7 +148,7 @@ impl App {
             return Err("Choose a role and enter a message of up to 12,000 characters.".into());
         }
         let id = format!("{}-{}", timestamp(), Uuid::new_v4());
-        let directory = self.root.join(&run.id);
+        let directory = root.join(&run.id);
         if mail.sender == "user" {
             capture_project(&run.folder, &directory.join("checkpoints").join(&id))?;
         }
@@ -156,7 +156,7 @@ impl App {
     }
 
     fn enqueue_user(
-        &self,
+        root: &Path,
         run: &Run,
         recipient: String,
         message: String,
@@ -174,7 +174,7 @@ impl App {
                 return Err(format!("The selected {} model does not accept images. Choose a vision-capable model and start a new run.", ROLES[index]));
             }
         }
-        let directory = self.root.join(&run.id);
+        let directory = root.join(&run.id);
         let images = attachments::store(&directory, uploads)?;
         let mail = Mail {
             sender: "user".into(),
@@ -183,7 +183,7 @@ impl App {
             verified_assignment: None,
             images,
         };
-        if let Err(error) = self.enqueue(run, &mail) {
+        if let Err(error) = Self::enqueue(root, run, &mail) {
             attachments::remove(&directory, &mail.images);
             return Err(error);
         }
@@ -1586,7 +1586,19 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
             !request.images.is_empty(),
         )
         .await?;
-        app.enqueue_user(&run, "orchestrator".into(), request.brief, request.images)?;
+        let root = app.root.clone();
+        let queued_run = run.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            App::enqueue_user(
+                &root,
+                &queued_run,
+                "orchestrator".into(),
+                request.brief,
+                request.images,
+            )
+        })
+        .await
+        .map_err(err)??;
         save(&app.root.join("active.json"), &run)?;
         let _ = glyphchain::track_run(&app.root, &run);
         if !run.learning_paused {
@@ -1813,6 +1825,7 @@ async fn history(app: tauri::State<'_, App>, folder: String) -> Result<Vec<Histo
 struct ProjectActivity {
     folder: PathBuf,
     entries: Vec<knowledge::Activity>,
+    changes: Vec<glyphchain::changes::Note>,
 }
 
 #[tauri::command]
@@ -1836,7 +1849,15 @@ async fn knowledge_activity(
             }
         };
         let entries = knowledge::project_activity(&root, &folder)?;
-        Ok(Some(ProjectActivity { folder, entries }))
+        let changes = glyphchain::changes::notes(
+            &glyphchain::db(&root)?,
+            &glyphchain::project_key(&folder),
+        )?;
+        Ok(Some(ProjectActivity {
+            folder,
+            entries,
+            changes,
+        }))
     })
     .await
     .map_err(err)?
@@ -2056,7 +2077,12 @@ async fn queue(
 ) -> Result<()> {
     let _guard = app.gate.lock().await;
     let run = app.active()?.ok_or("Start a run first.")?;
-    app.enqueue_user(&run, recipient, message, images.unwrap_or_default())
+    let root = app.root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        App::enqueue_user(&root, &run, recipient, message, images.unwrap_or_default())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -2296,6 +2322,14 @@ fn main() {
         }
         return;
     }
+    // WebKitGTK SkiaGPUWorker can crash in NVIDIA EGL while repainting live panes.
+    // Set this before Tauri starts WebKit or any runtime threads.
+    #[cfg(target_os = "linux")]
+    if Path::new("/sys/module/nvidia").exists()
+        && std::env::var_os("WEBKIT_SKIA_ENABLE_CPU_RENDERING").is_none()
+    {
+        std::env::set_var("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1");
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
@@ -2380,6 +2414,7 @@ fn main() {
             history,
             revert_history,
             knowledge_activity,
+            glyphchain::changes::learn_last_change,
             dashboard_snapshot,
             project_learning_settings,
             dashboard_settings,
@@ -2726,7 +2761,13 @@ mod tests {
                     )
                     .await?;
                     save(&root.join("active.json"), &run)?;
-                    app.enqueue_user(&run, "orchestrator".into(), scenario, Vec::new())?;
+                    App::enqueue_user(
+                        &app.root,
+                        &run,
+                        "orchestrator".into(),
+                        scenario,
+                        Vec::new(),
+                    )?;
                     let queue = root.join(&run.id).join("mail");
                     time::timeout(Duration::from_secs(120), async {
                         loop {
@@ -2810,7 +2851,7 @@ mod tests {
                 let mut config: Value = serde_json::from_slice(&fs::read(&settings).map_err(err)?).map_err(err)?;
                 config["compaction"]["modelOverrides"]["spiral/qwen/qwen4-35b-a3b"]["keepRecentTokens"] = json!(50);
                 save(&settings, &config)?;
-                app.enqueue(&run, &Mail {
+                App::enqueue(&app.root, &run, &Mail {
                     sender: "user".into(), recipient: "orchestrator".into(),
                     message: "Smoke test. Call delegate with recipient builder and this assignment: create note.txt containing spiral, then call delegate with recipient tester and ask them to read the file and submit a passing report with report_verification. Only builder should write the file. Work stays inside this temporary directory.".into(),
                     verified_assignment: None,

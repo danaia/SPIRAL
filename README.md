@@ -13,6 +13,8 @@ npm ci
 
 If the Rust compiler on `PATH` is too old, `start.sh` looks for a compatible installed rustup toolchain.
 
+On Linux with the NVIDIA kernel module loaded, SPIRAL defaults to CPU painting in WebKitGTK to avoid a driver crash during live terminal updates. This leaves model acceleration unchanged. To test GPU painting after a driver update, run `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0 ./start.sh`.
+
 On macOS, `./start.sh` builds and opens `src-tauri/target/debug/bundle/macos/SPIRAL.app`. You can reopen that bundle from Finder or the Dock.
 
 SPIRAL prefers the tools in `$XDG_DATA_HOME/spiral-runtime/node_modules/.bin`, using `~/.local/share` as the default data directory. To provide a dedicated Pi and Node.js runtime, run:
@@ -68,6 +70,10 @@ The project history shows agent reports. The verified lesson library is separate
 ### Live Dashboard and verified graph mode
 
 Open **Dashboard** in the Run workspace to follow agent status, handoffs, checks, and learning events. Select a timeline event or graph node to inspect its recorded details. **Recent runs** replays up to ten instrumented runs for the selected work folder.
+
+Use **Run setup → Learn from last change** after another tool or model edits the selected project. SPIRAL compares pending source edits (including staged and new files) with HEAD. With no pending source edits it uses the latest commit touching this folder. Before the first commit it compares against the latest eligible SPIRAL checkpoint. Without either baseline it cannot reconstruct a change.
+
+Confirm the first configured local agent model and its endpoint before sending excerpts. These can contain private code even after secret filtering. Large changes are sampled across up to 32 source files and 24,000 characters. **Project memory** shows the resulting note as unverified. Local agents can recall a matching note for this folder while memory is on. This leaves model weights and project files unchanged.
 
 Every new folder starts with **Memory on** in Run setup. Select that button to change this folder’s settings. Pauses, custom test commands and model restrictions stay with the folder where you set them. The guidance model in Models applies across projects. SPIRAL creates a local Git repository when you start a run outside an existing worktree. It reuses a parent repository and leaves files unstaged and uncommitted. No initial commit is required. Pausing learning in **Dashboard → Settings → Learning** keeps future runs in History but out of recall and verification.
 
