@@ -1,4 +1,4 @@
-use super::{err, save, verified_completion, Mail, Result, ROLES};
+use super::{save, verified_completion, Mail, Result, ROLES};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,11 +63,7 @@ pub(super) fn prepare_mode(
     }
     let mut candidates = Vec::new();
     let terms = keywords(brief);
-    let mut runs: Vec<_> = fs::read_dir(root)
-        .map_err(err)?
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("spiral-"))
-        .collect();
+    let mut runs = crate::glyphchain::memory_runs(root)?;
     runs.sort_unstable_by_key(|entry| {
         std::cmp::Reverse(
             entry
@@ -211,7 +207,7 @@ fn old_project(run: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::private_dir;
+    use crate::{err, private_dir};
 
     #[test]
     fn recalls_only_the_same_project_and_redacts_previous_briefs() -> Result<()> {
@@ -248,6 +244,13 @@ mod tests {
             assert!(
                 !work.recall.contains("secret-example") && !work.recall.contains("Cross-project")
             );
+            crate::glyphchain::clear_memory(&root)?;
+            prepare(&root, &current, &project, "Check lint again")?;
+            let after: Work =
+                serde_json::from_slice(&fs::read(current.join("run-memory.json")).map_err(err)?)
+                    .map_err(err)?;
+            assert!(!after.recall.contains("Keep lint green"));
+            assert!(root.join("spiral-1/run-memory.json").exists());
             Ok(())
         })();
         fs::remove_dir_all(&root).map_err(err)?;

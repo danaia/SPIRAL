@@ -288,8 +288,8 @@ function fillGuidance(selected = guidance.value) {
       options.set(guidanceValue({provider, model}), label + " · " + model);
     }
   }
-  if (selected && !options.has(selected)) options.set(selected, "Reconnect · " + JSON.parse(selected).model);
-  guidance.replaceChildren(new Option("Off · keep repairs with the team", ""),
+  if (selected && selected !== "auto" && !options.has(selected)) options.set(selected, "Reconnect · " + JSON.parse(selected).model);
+  guidance.replaceChildren(new Option("Automatic · use ChatGPT when signed in", "auto"), new Option("Off · keep repairs with the team", ""),
     ...Array.from(options, ([value, label]) => new Option(label, value)));
   guidance.value = selected;
 }
@@ -306,12 +306,12 @@ async function chatgptAuth(action) {
     const connected = catalogs.chatgpt.length > 0;
     logout.hidden = !connected;
     login.textContent = connected ? "Reconnect" : "Sign in with ChatGPT";
-    providerStatus("chatgpt", connected ? "Connected · choose a guidance model" : "Signed out");
+    providerStatus("chatgpt", connected ? "Connected · automatic guidance available" : "Signed out");
     if (action === "logout" && config.advisor?.provider === "chatgpt") {
       config = { ...config, advisor: null };
       localStorage.setItem("spiral-models", JSON.stringify(config));
     }
-    fillGuidance(action === "logout" && JSON.parse(guidance.value || "null")?.provider === "chatgpt" ? "" : guidance.value);
+    fillGuidance(action === "logout" && guidance.value !== "auto" && JSON.parse(guidance.value || "null")?.provider === "chatgpt" ? "auto" : guidance.value);
   } catch (error) {
     providerStatus("chatgpt", String(error), true);
   } finally {
@@ -402,7 +402,7 @@ get("open-models").addEventListener("click", async () => {
     modelRows[index].provider.value = choice.provider;
     fillModels(index, choice.model);
   }
-  fillGuidance(guidanceValue(config.advisor));
+  fillGuidance(config.guidance_off ? "" : config.advisor ? guidanceValue(config.advisor) : "auto");
   dialog.showModal();
   if (window.__TAURI__) {
     void chatgptAuth("status");
@@ -438,7 +438,7 @@ get("model-form").addEventListener("submit", event => {
     get("endpoint").focus();
     return;
   }
-  config = { endpoint, selections, advisor: JSON.parse(guidance.value || "null") };
+  config = { endpoint, selections, guidance_off: guidance.value === "", advisor: guidance.value === "auto" ? null : JSON.parse(guidance.value || "null") };
   localStorage.setItem("spiral-models", JSON.stringify(config));
   dialog.close();
   notice(active ? "Model choices saved for the next run." : "Model choices saved.");
@@ -812,6 +812,11 @@ async function refreshKnowledge(session) {
   }
 }
 
+window.addEventListener("spiral-memory-cleared", () => {
+  knowledgeSession++;
+  renderKnowledge(null);
+  renderedKnowledge = undefined;
+});
 get("open-knowledge").addEventListener("click", () => {
   renderKnowledge(null);
   renderedKnowledge = undefined;

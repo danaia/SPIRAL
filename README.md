@@ -69,17 +69,15 @@ For each new brief or follow-up, SPIRAL ranks related approaches using term over
 
 Open **Dashboard** in the Run workspace to follow agent status, handoffs, checks, and learning events. Select a timeline event or graph node to inspect its recorded details. **Recent runs** replays up to ten instrumented runs for the selected work folder.
 
-To enable verified learning, choose the project folder, open **Dashboard → Settings**, and add the checks the Tester can request. Checks execute in the work folder using the approved executable and arguments. For example, use the absolute path to Cargo with a check like this:
+**Learn from this project** is on by default in **Dashboard → Settings → Learning**. SPIRAL uses past reports from the same folder to guide similar tasks. You can start without Git or test commands. Turn learning off to skip past results and keep the next runs out of future learning. You can still restore work from History. Changes apply when you start a new run.
 
-```json
-[
-  { "id": "test", "program": "/absolute/path/to/cargo", "args": ["test"] }
-]
-```
+For extra confidence, choose **Run tests before saving a lesson** and **Add test**. Pick a name, enter the full path to the program, and add each input separately. For example, give a Cargo test the name `test`, enter the path to Cargo, and add `test` as an input. Only allow commands you trust. SPIRAL can run them in your project folder.
 
-Enable graph mode and start a new run. The project needs a Git worktree with an initial commit. SPIRAL fingerprints tracked files, non-ignored files, and any additional source files listed in settings. For a runnable project, enable **Require a launcher check** and mark one approved check with `"launcher": true`.
+Testing requires a Git project with at least one commit. SPIRAL checks whether the files changed after a test. To check that an app starts, select **Require a test that opens the app** and mark the matching test.
 
-For recall, enter the configured local model ID and a matching Hugging Face-format `tokenizer.json` path. SPIRAL snapshots this configuration at run start. Recall uses at most three lessons and 700 tokens, including its heading. Roles without a matching tokenizer receive no graph recall.
+Under **AI help**, open the advanced options to choose a local model for tested solutions. Regular text requires the model’s matching `tokenizer.json` file. G1 can use a byte limit instead. Leave the model name blank to save tested lessons without sending them to an agent.
+
+To start fresh, stop the run, wait for pending checks and guidance, then choose **Dashboard → Settings → All memory → Clear all memory**. Type `CLEAR` and confirm. This resets learning for all projects on this Mac, including shared lessons, learning feedback, graph evidence, dashboard replay and AI summaries. History retains raw run records and checkpoints for restore. SPIRAL excludes these runs from recall and re-import. This is a learning reset, not secure file erasure. Project files, approved checks, settings, profiles and connected accounts stay intact.
 
 After verification, select the **Verified lesson candidate** event and write the generalized problem and approach under **Review lesson**. Approval lets another work folder retrieve that wording only with the same supported profile and exact dependency versions. The Vue/Flask pilot reads Vue and Pinia from `package-lock.json` or `bun.lock`, and Flask from an exact pin in `requirements.txt`. The Rust/Vulkan pilot reads bindings from `Cargo.lock` and the exact SDK version from settings. Unknown versions or ambiguous profiles keep the lesson private. The Dashboard can revoke sharing or archive a superseded lesson while retaining its evidence. A rejected outcome removes that lesson from recall.
 
@@ -89,8 +87,18 @@ The graph uses plain-English recall while the GlyphChain format is evaluated. To
 
 Open **Models → Sign in with ChatGPT**. Complete sign-in in your browser, return to SPIRAL, choose a **Guidance model** such as Astra if listed and select **Save models**. You can also load the local catalog or connect an OpenAI API key. The browser connection uses Pi's ChatGPT/Codex provider for guidance only. It requires the Pi Node installation described above, a browser on this computer and an available localhost port 1455. Pi keeps its renewable credential under the app's private `guidance/auth.json`. **Sign out** removes that connection. The three agent model choices and dictation remain separate.
 
-Guidance defaults to off. The choice applies to new graph-enabled runs across work folders. Turn on verified learning for each trusted project under **Dashboard → Settings** and configure approved checks. Use a matching local tokenizer for recall. Changing models during a run affects the next run. An unavailable selected model at startup requires reconnecting or selecting Off.
+Guidance defaults to off. The choice applies to new runs with learning and tests turned on under **Dashboard → Settings → Learning**. Use a matching local tokenizer for recall. Changing models during a run affects the next run. An unavailable selected model at startup requires reconnecting or selecting Off.
 
 The Tester can return work for a failed check or a specific unmet requirement with an observation and expected result. SPIRAL asks the advisor once on the second assignment with a nonzero check exit, sending bounded, redacted excerpts of both failures and the latest approach. These excerpts can still contain sensitive project text. The advisor has no tools. If it times out or cannot answer, the Builder continues without advice. The same checks must pass. After three repair rounds, review the blocker and send a follow-up. Passing assignments are preserved until a new user task.
 
 The Dashboard shows project totals and links to the selected task's evidence. First pass and after repair count verified tasks recorded since the upgrade. A recall event alone earns no credit. See the [learning plan and evaluation protocol](docs/learning-plan.md).
+
+## Global learning and G1
+
+**Dashboard → Global learning** works without selecting a project. The view is for the owner of this device. It includes private entries, project and state filters, check names, daily verification and recall counts, and the G1 representation. Viewing this library does not expand the scope of any agent's recall. Project identifiers include a short path hash. Older entries without a recorded name use the hash alone.
+
+**Generate from verified lessons** shows the first local agent model and its endpoint before sending any data. Generation is opt-in. It sends redacted excerpts from verified lessons across projects, check IDs and recall status to that endpoint. A local model can run on another computer. The current summary is cached by evidence revision and must be regenerated after changes. No summary goes into agent memory. Treat its interpretation separately from the measured counts.
+
+In **Dashboard → Settings**, experimental G1 recall encodes a verified problem and approach as an ASCII JSON pair with a version prefix. The runtime checks the round trip and may use an explicitly marked excerpt for oversized records. Set the matching local model ID. Without a tokenizer, G1 uses a 700-byte cap suitable for byte-level models. This is not a measured token count. English recall still requires a tokenizer. G1 blocks count prompt inclusions by role, while recall events count selected lessons.
+
+The opt-in Rust integration test `daylist_recall` uses a disposable, clean Daylist Git checkout with dependencies installed, Pi, Herdr and the configured Strata endpoint. Set DAYLIST_SAMPLE to the checkout and DAYLIST_LAB to a new directory path. Run the ignored test once to teach and recall a random label. For a comparison, set DAYLIST_TRANSFER=cold with a separate new lab, save the resulting app.py and restore the clean baseline. Then use DAYLIST_TRANSFER=warm with the original lab. Both transfer runs change app.py. The test `summarize_daylist` generates the local summary in the original lab.

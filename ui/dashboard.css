@@ -85,3 +85,56 @@
 @media (max-width: 965px) {
   #learning-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+#global-learning { width: min(820px, 96vw); font-size: 13px; overflow-wrap: anywhere; }
+#global-learning header, .global-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#global-learning h2 { margin: 0 auto 0 0; font-size: 24px; }
+#global-learning p { color: var(--ink-muted); margin: 10px 0; line-height: 1.6; }
+#global-learning h3 { margin: 22px 0 10px; font-size: 16px; }
+#global-counts { display:grid; grid-template-columns:repeat(auto-fit,minmax(112px,1fr)); gap: 10px; margin: 18px 0; }
+#global-counts strong, #global-learning small { display:block; }
+#global-counts strong { font-size:26px; font-weight:600; letter-spacing:-.04em; }
+#global-counts span, #global-learning small { color:var(--ink-muted); font-size:12px; }
+.global-summary { background:var(--surface-muted); border-radius:12px; padding:16px; }
+#global-learning .global-summary h3 { margin:0; }
+#global-learning #global-answer { color:var(--ink); font-size:14px; }
+#global-learning summary { cursor:pointer; padding:12px 0; font-weight:500; }
+#global-learning summary small { display:inline; }
+#global-learning summary span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; margin-top:5px; }
+#global-learning details[open] summary span { display:block; }
+#global-history { max-height:190px; overflow:auto; }
+#global-history table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+#global-history th,#global-history td { text-align:right; white-space:nowrap; padding:9px; border-bottom:1px solid var(--line); }
+#global-history th { background:var(--surface-muted); position:sticky; top:0; }
+#global-history :is(th,td):first-child { text-align:left; }
+.global-filters input { flex:1; min-width:190px; }
+.global-filters select { appearance:auto; max-width:100%; }
+#global-lessons details { border-top:1px solid var(--line); }
+#global-lessons code { display:block; padding:10px; margin-bottom:16px; background:var(--surface-muted); white-space:pre-wrap; }
+
+/* Keep navigation and actions in reach even with many approved checks. */
+#dashboard-settings-dialog, #confirm-memory { padding: 24px; width: min(560px, calc(100% - 32px)); }
+#dashboard-settings-form { max-height: calc(100dvh - 88px); grid-template-rows: auto auto minmax(0,1fr) auto auto; gap: 14px; }
+#dashboard-settings-form nav { display: flex; padding: 4px; border-radius: 24px; background: var(--surface-muted); }
+#dashboard-settings-form nav button { flex: 1; border: 0; background: transparent; color: var(--ink-muted); }
+#dashboard-settings-form nav [aria-pressed=true] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px #0002; }
+.settings-body { overflow: auto; padding: 5px; margin: -5px; min-width: 0; }
+.settings-body section:not([hidden]), #dashboard-checks:not(:empty), .check-args { display: grid; gap: 10px; }
+.settings-body p, #confirm-memory p { line-height: 1.55; font-size: 13px; overflow-wrap: anywhere; }
+#settings-folder:not([hidden]) { margin-bottom: 14px; font-family: monospace; }
+.settings-body strong, .settings-body .run-option, .settings-body summary { font-size: 14px; }
+.settings-body summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.settings-body details { padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.settings-body details[open] > :not(summary) { margin-top: 10px; }
+.settings-body textarea { height: auto; min-height: 38px; resize: vertical; font: 13px/1.5 monospace; }
+.check-bar, .check-args > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.check-args label { flex: 1; }
+#settings-memory { gap: 16px; }
+.memory-danger:enabled { color: var(--danger-ink); border-color: currentColor; }
+#clear-memory { justify-self: start; margin-top: 6px; }
+#confirm-memory form { gap: 16px; }
+#dashboard-settings-form .actions { grid-row: 5; }
+#test-choice:not([hidden]), #test-options:not([hidden]) { display: grid; gap: 10px; }
+#test-choice { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 6px; }
+.settings-body .run-option { gap: 8px; }
+.settings-body .run-option input { flex: none; }

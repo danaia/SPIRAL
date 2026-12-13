@@ -1,5 +1,5 @@
 //! Project-local context → approach → outcome graph, projected from durable sent mail.
-use crate::{err, memory::clean, Mail, Result};
+use crate::{memory::clean, Mail, Result};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -243,12 +243,10 @@ fn observe_run(graph: &mut Graph, directory: &Path) {
 
 fn load_graph(root: &Path, project: &Path) -> Result<Graph> {
     let mut graph = Graph::default();
-    let mut runs: Vec<_> = fs::read_dir(root)
-        .map_err(err)?
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("spiral-"))
+    let mut runs = crate::glyphchain::memory_runs(root)?
+        .into_iter()
         .map(|e| e.path())
-        .collect();
+        .collect::<Vec<_>>();
     runs.sort();
     for run in runs {
         let same_project = fs::read(run.join("run-memory.json"))
@@ -346,6 +344,17 @@ mod tests {
         save(&run.join("feedback-5.json"), &true).unwrap();
         assert!(matches!(activity()[0].outcome, Outcome::UserConfirmed));
         assert_eq!(recall_engine(), lessons);
+        crate::glyphchain::clear_memory(&root).unwrap();
+        assert!(activity().is_empty());
+        assert!(recall_engine().is_empty());
+        crate::glyphchain::import_history(&root, Path::new("/engine")).unwrap();
+        let conn = crate::glyphchain::db(&root).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM historical", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
