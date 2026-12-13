@@ -277,7 +277,50 @@ try {
 } catch {
   // A malformed saved selection can be replaced in Models.
 }
-const catalogs = { local: null, openai: null };
+const catalogs = { local: null, openai: null, chatgpt: [] };
+const guidance = get("guidance-model");
+const guidanceValue = choice => choice ? JSON.stringify({ provider: choice.provider, model: choice.model }) : "";
+function fillGuidance(selected = guidance.value) {
+  const options = new Map();
+  for (const [provider, label] of [["chatgpt", "ChatGPT"], ["openai", "OpenAI API"], ["local", "Local"]]) {
+    for (const entry of catalogs[provider] || []) {
+      const model = provider === "local" ? entry.id : entry;
+      options.set(guidanceValue({provider, model}), label + " · " + model);
+    }
+  }
+  if (selected && !options.has(selected)) options.set(selected, "Reconnect · " + JSON.parse(selected).model);
+  guidance.replaceChildren(new Option("Off · keep repairs with the team", ""),
+    ...Array.from(options, ([value, label]) => new Option(label, value)));
+  guidance.value = selected;
+}
+
+let authBusy = false;
+async function chatgptAuth(action) {
+  if (authBusy) return;
+  authBusy = true;
+  const login = get("chatgpt-login"), logout = get("chatgpt-logout");
+  login.disabled = logout.disabled = true;
+  providerStatus("chatgpt", action === "login" ? "Complete sign-in in your browser…" : "Checking connection…");
+  try {
+    catalogs.chatgpt = await invoke("chatgpt_guidance", { action });
+    const connected = catalogs.chatgpt.length > 0;
+    logout.hidden = !connected;
+    login.textContent = connected ? "Reconnect" : "Sign in with ChatGPT";
+    providerStatus("chatgpt", connected ? "Connected · choose a guidance model" : "Signed out");
+    if (action === "logout" && config.advisor?.provider === "chatgpt") {
+      config = { ...config, advisor: null };
+      localStorage.setItem("spiral-models", JSON.stringify(config));
+    }
+    fillGuidance(action === "logout" && JSON.parse(guidance.value || "null")?.provider === "chatgpt" ? "" : guidance.value);
+  } catch (error) {
+    providerStatus("chatgpt", String(error), true);
+  } finally {
+    authBusy = false;
+    login.disabled = logout.disabled = false;
+  }
+}
+get("chatgpt-login").addEventListener("click", () => chatgptAuth("login"));
+get("chatgpt-logout").addEventListener("click", () => chatgptAuth("logout"));
 const contextFormat = new Intl.NumberFormat();
 let localCatalogEndpoint;
 const dialog = get("model-dialog");
@@ -336,6 +379,7 @@ async function loadModels(provider) {
       localCatalogEndpoint = endpoint;
     }
     catalogs[provider] = found;
+    fillGuidance();
     providerStatus(provider, catalogs[provider].length ? "Connected" : "No models found", !catalogs[provider].length);
     for (const [index, row] of modelRows.entries()) {
       if (row.provider.value === provider) fillModels(index, row.model.value);
@@ -358,11 +402,14 @@ get("open-models").addEventListener("click", async () => {
     modelRows[index].provider.value = choice.provider;
     fillModels(index, choice.model);
   }
+  fillGuidance(guidanceValue(config.advisor));
   dialog.showModal();
   if (window.__TAURI__) {
+    void chatgptAuth("status");
     const connected = await invoke("openai_models").catch(() => []);
     if (connected.length && !catalogs.openai) {
       catalogs.openai = connected;
+      fillGuidance();
       providerStatus("openai", "Connected");
       modelRows.forEach((row, index) => {
         if (row.provider.value === "openai") fillModels(index, row.model.value);
@@ -374,6 +421,7 @@ get("connect-local").addEventListener("click", () => loadModels("local"));
 get("connect-openai").addEventListener("click", () => loadModels("openai"));
 get("endpoint").addEventListener("input", () => {
   catalogs.local = null;
+  fillGuidance();
   providerStatus("local", "");
   for (const [index, row] of modelRows.entries()) {
     if (row.provider.value === "local") fillModels(index, row.model.value);
@@ -390,7 +438,7 @@ get("model-form").addEventListener("submit", event => {
     get("endpoint").focus();
     return;
   }
-  config = { endpoint, selections };
+  config = { endpoint, selections, advisor: JSON.parse(guidance.value || "null") };
   localStorage.setItem("spiral-models", JSON.stringify(config));
   dialog.close();
   notice(active ? "Model choices saved for the next run." : "Model choices saved.");

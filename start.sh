@@ -5,15 +5,25 @@ project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd -- "$project_dir"
 
 spiral_system="$(uname -s)"
-case "$spiral_system" in
-    Darwin|Linux) ;;
-    *) printf 'SPIRAL supports macOS and Linux. Detected %s.\n' "$spiral_system" >&2; exit 1 ;;
-esac
-
 spiral_pi_bin="${XDG_DATA_HOME:-$HOME/.local/share}/spiral-runtime/node_modules/.bin"
 if [[ -x "$spiral_pi_bin/pi" ]]; then
     export PATH="$spiral_pi_bin:$PATH"
 fi
+
+case "$spiral_system" in
+    Darwin)
+        # The app bundle provides the native AVFoundation microphone recorder.
+        ;;
+    Linux)
+        if ! command -v pw-record >/dev/null; then
+            printf 'Dictation is unavailable until you install PipeWire’s pw-record utility (pipewire-bin on Ubuntu).\n' >&2
+        fi
+        ;;
+    *)
+        printf 'SPIRAL supports macOS and Linux. Detected %s.\n' "$spiral_system" >&2
+        exit 1
+        ;;
+esac
 
 for dependency in pi herdr; do
     if ! command -v "$dependency" >/dev/null; then

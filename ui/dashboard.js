@@ -69,6 +69,8 @@
     events = [];
     selected = -1;
     settings = null;
+    get("learning").hidden = true;
+    get("learning-stats").replaceChildren();
     get("dashboard-settings-open").disabled = true;
     render();
   }
@@ -161,6 +163,7 @@
       const previousCount = events.length;
       events.push(...received);
       settings = snapshot.settings;
+      showLearning(snapshot.learning);
       updateReplay(snapshot.recent);
       get("dashboard-settings-open").disabled = false;
       status.textContent = requested || (!snapshot.active && run) ? "Recorded run"
@@ -224,14 +227,60 @@
     get("dashboard-empty").hidden = events.length > 0;
   }
 
+  function showLearning(summary) {
+    get("learning").hidden = !summary;
+    if (!summary) return;
+    const mode = get("learning-mode");
+    mode.textContent = !settings.enabled ? "Next run · graph off" :
+      "Next run · " + (config.advisor ? "advisor " + config.advisor.model : "advisor off");
+    const counts = [
+      [summary.available, "Verified lessons", summary.shared + " shared"],
+      [summary.excluded, "Excluded", "Rejected or archived"],
+      [summary.first_pass, "First pass", "Of " + summary.completed + " verified tasks"],
+      [summary.repaired, "After repair", "Verified tasks"],
+    ];
+    get("learning-stats").replaceChildren(...counts.map(([value, label, hint]) => {
+      const stat = element("div");
+      stat.append(element("strong", "", String(value)), element("span", "", label), element("small", "", hint));
+      return stat;
+    }));
+  }
+
+  function showPath(recorded, task) {
+    const path = get("learning-path");
+    const stages = [
+      ["Recalled", ["retrieval"]], ["Failed checks", ["check_failed"]], ["Repairs", ["repair"]],
+      ["Advisor", ["advisor"]], ["Passed checks", ["check_passed"]], ["Verified", ["lesson"]], ["Paused", ["paused"]],
+    ];
+    const activity = recorded.filter(item => task && item.task === task);
+    const links = [];
+    for (const [label, kinds] of stages) {
+      const matches = activity.filter(item => kinds.includes(item.kind) &&
+        (item.kind !== "retrieval" || item.node) && (!item.kind.startsWith("check_") || item.node));
+      if (!matches.length) continue;
+      const last = matches.at(-1);
+      const button = element("button", "", label + (["advisor","paused"].includes(last.kind) ? "" : " · " + matches.length));
+      button.type = "button";
+      button.title = last.title;
+      button.dataset.kind = last.kind;
+      button.setAttribute("aria-label", label + " — inspect " + last.title);
+      button.addEventListener("click", () => inspect(events.indexOf(last)));
+      links.push(button);
+    }
+    path.replaceChildren(element("span", "", links.length ? "Task so far" :
+      !settings ? "" : !settings.enabled ? "Enable graph mode and approve checks in Settings to learn from verified work." :
+      "A lesson is saved when the Tester’s assignment passes every approved check."), ...links);
+  }
+
   function renderGraph() {
     const focus = nodes.contains(document.activeElement) ? document.activeElement.dataset.node : null;
     const event = events[selected];
     const recorded = events.slice(0, selected + 1);
     const linked = event?.node && recorded.findLast(item => item.task && item.node === event.node);
     const task = event?.task || linked?.task || recorded.findLast(item => item.task)?.task;
+    showPath(recorded, task);
     const eligible = recorded.filter(item => item.task === task &&
-      item.node && ["task", "retrieval", "handoff", "repair", "check_passed", "check_failed", "lesson"].includes(item.kind));
+      item.node && ["task", "retrieval", "handoff", "repair", "advisor", "paused", "check_passed", "check_failed", "lesson"].includes(item.kind));
     const root = eligible.find(item => item.kind === "task");
     const results = eligible.filter(item => item.kind !== "task").slice(-14);
     const byId = new Map((root ? [root, ...results] : results).map(item => [item.node, item]));
@@ -244,7 +293,7 @@
       button.dataset.node = item.node;
       button.setAttribute("aria-pressed", String(item.node === event?.node));
       const label = item.kind === "task" ? "Task" : item.kind === "retrieval" ? "Recalled lesson"
-        : item.kind === "lesson" ? "Project learning" : item.kind.startsWith("check") ? "Verification" : item.kind === "repair" ? "Repair" : "Handoff";
+        : item.kind === "advisor" ? "Guidance" : item.kind === "paused" ? "Needs input" : item.kind === "lesson" ? "Project learning" : item.kind.startsWith("check") ? "Verification" : item.kind === "repair" ? "Repair" : "Handoff";
       button.append(element("small", "", label), element("span", "", item.kind === "task"
         ? item.detail.slice(0, 90) || item.title : item.title));
       button.addEventListener("click", () => inspect(indexByCursor.get(item.cursor)));

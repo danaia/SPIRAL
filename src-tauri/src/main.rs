@@ -1,6 +1,7 @@
 mod attachments;
 mod audio;
 mod blender;
+mod chatgpt;
 mod code_workspace;
 mod dictation;
 mod glyphchain;
@@ -49,6 +50,8 @@ struct Run {
 struct Request {
     endpoint: String,
     selections: [ModelChoice; 3],
+    #[serde(default)]
+    advisor: Option<ModelChoice>,
     folder: String,
     brief: String,
     #[serde(default)]
@@ -70,6 +73,7 @@ struct ModelChoice {
 enum Provider {
     Local,
     Openai,
+    Chatgpt,
 }
 
 struct OpenAi {
@@ -179,6 +183,7 @@ impl App {
             attachments::remove(&directory, &mail.images);
             return Err(error);
         }
+        let _ = fs::remove_file(directory.join("paused.json"));
         let state = directory.join("last-images.json");
         if let Err(error) = save(&state, &mail.images) {
             eprintln!(
@@ -280,6 +285,7 @@ impl App {
                 }
             };
             let mut mail: Mail = serde_json::from_slice(&data).map_err(err)?;
+            let mut raw: Value = serde_json::from_slice(&data).map_err(err)?;
             if run.graph.is_some() {
                 if let Some(assignment) = mail
                     .verified_assignment
@@ -316,7 +322,9 @@ impl App {
                                 "SPIRAL verification needs attention: {reason}\nTester report: {}",
                                 mail.message
                             );
-                            save(&path, &mail)?;
+                            raw = serde_json::to_value(&mail).map_err(err)?;
+                            raw["repair_assignment"] = json!(assignment);
+                            save(&path, &raw)?;
                             record_graph_event(
                                 &self.root,
                                 run,
@@ -366,6 +374,37 @@ impl App {
                         }
                     }
                 }
+            }
+            if run.graph.is_some() && mail.sender == "orchestrator" && mail.recipient == "builder" {
+                if let Some(task) = glyphchain::latest_task(&queue) {
+                    if glyphchain::learning::verified(&self.root, run, &task)? {
+                        fs::rename(&path, path.with_extension("blocked")).map_err(err)?;
+                        record_graph_event(
+                            &self.root,
+                            run,
+                            &format!("preserve-{task}"),
+                            glyphchain::EventData {
+                                kind: "preserved".into(),
+                                role: "orchestrator".into(),
+                                title: "Passing result preserved".into(),
+                                detail:
+                                    "The checks passed. Send a follow-up to request another change."
+                                        .into(),
+                                task: task.clone(),
+                                node: None,
+                                parent: Some(task),
+                            },
+                        );
+                        continue;
+                    }
+                }
+            }
+            if run.graph.is_some()
+                && mail.sender == "tester"
+                && mail.recipient == "builder"
+                && !glyphchain::learning::refine(self, run, &path, &mut mail, &raw).await?
+            {
+                continue;
             }
             let Some(index) = ROLES.iter().position(|role| *role == mail.recipient) else {
                 continue;
@@ -736,6 +775,7 @@ async fn start_role(root: &Path, run: &Run, index: usize) -> Result<()> {
         let provider = match choice.provider {
             Provider::Local => "spiral",
             Provider::Openai => "openai",
+            Provider::Chatgpt => return Err("Browser sign-in is for guidance only.".into()),
         };
         format!("{provider}/{}", choice.model)
     } else {
@@ -1283,6 +1323,13 @@ async fn download_profile_pack_prompt(window: tauri::WebviewWindow) -> Result<bo
 
 #[tauri::command]
 async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
+    if request
+        .selections
+        .iter()
+        .any(|m| m.provider == Provider::Chatgpt)
+    {
+        return Err("Browser sign-in is for guidance only.".into());
+    }
     if request.profile_ids.len() > 1 {
         return Err("Select at most one skills pack.".into());
     }
@@ -1342,6 +1389,44 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         graph: None,
     };
     run.graph = glyphchain::snapshot(&app.root, &run.folder)?;
+    if let Some(graph) = &mut run.graph {
+        graph.advisor = request.advisor;
+        if let Some(advisor) = graph.advisor() {
+            match advisor.provider {
+                Provider::Chatgpt => {
+                    if !chatgpt::models(&app.root).await?.contains(&advisor.model) {
+                        return Err("Sign in with ChatGPT in Models or turn off guidance.".into());
+                    }
+                }
+                Provider::Openai => {
+                    if !app
+                        .openai
+                        .lock()
+                        .await
+                        .as_ref()
+                        .is_some_and(|p| p.models.contains(&advisor.model))
+                    {
+                        return Err(
+                            "Connect the selected OpenAI advisor in Models or turn off guidance."
+                                .into(),
+                        );
+                    }
+                }
+                Provider::Local => {
+                    if !local_catalog(endpoint)
+                        .await?
+                        .iter()
+                        .any(|m| m["id"] == advisor.model)
+                    {
+                        return Err(
+                            "The selected advisor is missing from the local model catalog.".into(),
+                        );
+                    }
+                    graph.endpoint = endpoint.into();
+                }
+            }
+        }
+    }
     run.profiles = profiles::snapshot(&app.root, &app.root.join(&run.id), &request.profile_ids)?;
     let result = async {
         setup(
@@ -1711,6 +1796,9 @@ async fn snapshot(
     };
     let directory = app.root.join(&run.id);
     let completion = verified_completion(&directory.join("mail"))?;
+    let paused: Option<String> = fs::read(directory.join("paused.json"))
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok());
     let feedback = completion
         .as_deref()
         .and_then(|id| knowledge::feedback(&directory, id));
@@ -1721,7 +1809,7 @@ async fn snapshot(
     Ok(
         json!({"run": run, "agents": agents.as_ref().ok().and_then(|a| a["agents"].as_array()),
         "terminal": terminal, "completion": completion, "feedback": feedback, "images": images,
-        "error": agents.err().or(app.delivery_error.lock().await.clone())}),
+        "error": agents.err().or(app.delivery_error.lock().await.clone()).or(paused)}),
     )
 }
 
@@ -2072,6 +2160,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             models,
             connect_openai,
+            chatgpt::chatgpt_guidance,
             openai_models,
             choose_work_folder,
             list_profiles,

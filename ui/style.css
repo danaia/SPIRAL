@@ -556,3 +556,8 @@ dialog::backdrop { background: var(--scrim); }
 .top .host-platform[hidden], .host-platform svg { display: none; }
 .host-platform[data-os="macos"] [data-platform="macos"],
 .host-platform[data-os="linux"] [data-platform="linux"] { display: block; }
+
+#guidance-model { appearance: auto; width: 100%; margin-top: 4px; }
+#model-form label[for="guidance-model"] { display: block; margin-top: 12px; }
+#guidance-note { margin: 6px 0 0; color: var(--ink-muted); font-size: 12px; line-height: 1.5; }
+#model-form .model-footer { position: sticky; bottom: 0; padding-block: 10px; background: var(--surface); z-index: 1; }
