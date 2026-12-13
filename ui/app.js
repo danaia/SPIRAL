@@ -187,8 +187,36 @@ get("launch-project").addEventListener("click", () => action(() => invoke("launc
 // Show the current run's frozen choice, or the selected folder's next-run choice.
 // Folder changes can resolve out of order while a path is being typed.
 const memoryButton = get("setup-memory");
+const learnChange = get("learn-change");
+let learningChange = false;
+function updateLearnButton() {
+  learnChange.disabled = learningChange || busy || !memorySettings || memorySettings.paused;
+  learnChange.textContent = learningChange ? "Learning…" : "Learn from last change";
+  learnChange.title = memorySettings?.paused ? "Resume memory to learn from changes."
+    : "Save a private project note from source changes using a local model.";
+}
+learnChange.addEventListener("click", async () => {
+  const folder = get("folder").value.trim();
+  if (learnChange.disabled || folder !== memoryFolder) return;
+  const model = config.selections.find(choice => choice.provider === "local")?.model;
+  if (!model) return notice("Select a local agent in Models to learn from changes.", true);
+  const endpoint = config.endpoint;
+  if (!confirm(`Learn from changes in ${folder}?\n\nSend source diff excerpts to ${model} at ${endpoint} and save an unverified note in Project memory. Excerpts can contain private code.`)) return;
+  learningChange = true;
+  updateLearnButton();
+  try {
+    const message = await invoke("learn_last_change", { folder, endpoint, model });
+    notice(`${message} · ${folder}`);
+  } catch (error) {
+    notice(String(error), true);
+  } finally {
+    learningChange = false;
+    updateLearnButton();
+  }
+});
 let memoryFolder, memorySettings, memoryRequest = 0, memoryTimer;
 function showMemoryState(run) {
+  updateLearnButton();
   const enabled = run ? Boolean(run.graph) : memorySettings ? !memorySettings.paused : null;
   memoryButton.disabled = !memorySettings || busy;
   if (enabled === null) {
@@ -304,6 +332,7 @@ function notice(message, error = false) {
 }
 
 function controls() {
+  updateLearnButton();
   for (const id of ["folder", "choose-folder", "blender-mcp"]) get(id).disabled = busy || active;
   for (const id of ["open-models", "prompt", "attach-images", "launch-project"]) get(id).disabled = busy;
   renderDictationControls(busy);
@@ -787,6 +816,7 @@ const knowledgeFolder = get("knowledge-folder");
 const knowledgeStatus = get("knowledge-status");
 const knowledgeList = get("knowledge-list");
 const knowledgeOutcomes = {
+  change: "Learned change · Unverified",
   verified: "Verified",
   repair_requested: "Repair requested",
   user_confirmed: "User confirmed",
@@ -800,15 +830,22 @@ function renderKnowledge(project) {
   const previousFolder = knowledgeFolder.textContent;
   knowledgeFolder.textContent = project?.folder ?? "";
   knowledgeFolder.hidden = !project;
+  const entries = [
+    ...(project?.changes ?? []).map(note => ({
+      outcome: "change", run: "change", report: note.id, timestamp: note.created,
+      approach: note.body, task: note.source,
+    })),
+    ...(project?.entries ?? []),
+  ].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
   knowledgeStatus.textContent = !project ? "Choose a work folder to see its memory."
-    : project.entries.length ? "" : "No outcomes recorded for this work folder yet.";
+    : entries.length ? "" : "No memories recorded for this work folder yet.";
 
   const openEntries = new Set(previousFolder === project?.folder
     ? [...knowledgeList.querySelectorAll("details[open]")].map(entry => entry.dataset.id)
     : []);
   const focusedEntry = document.activeElement?.closest("#knowledge-list details");
   let nextFocus;
-  const rows = (project?.entries ?? []).map(entry => {
+  const rows = entries.map(entry => {
     const row = document.createElement("li");
     const details = document.createElement("details");
     details.dataset.id = `${entry.run}/${entry.report}`;
@@ -837,7 +874,7 @@ function renderKnowledge(project) {
     approach.textContent = entry.approach;
     summary.append(meta, approach);
     const context = document.createElement("dl");
-    for (const [name, value] of [["Task", entry.task], ["Tester evidence", entry.evidence]]) {
+    for (const [name, value] of [[entry.outcome === "change" ? "Source" : "Task", entry.task], ["Tester evidence", entry.evidence]]) {
       if (!value) continue;
       const term = document.createElement("dt");
       term.textContent = name;

@@ -140,7 +140,9 @@
 .settings-body .run-option input { flex: none; }
 
 .setup-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+#learn-change { grid-column: 1 / -1; justify-self: start; min-height: 26px; padding: 2px 10px; font-size: 12px; }
 #setup-memory { font-size: 12px; padding: 4px 12px; min-height: 32px; gap: 7px; }
 #setup-memory[data-state]::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 #setup-memory[data-state="on"] { color: var(--success-ink); background: var(--success-soft); border-color: transparent; }
 #setup-memory[data-state="on"]:hover { border-color: var(--success); }
+.knowledge-outcome[data-outcome="change"] { background: var(--surface-muted); color: var(--ink-muted); }

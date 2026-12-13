@@ -20,9 +20,12 @@ static SECRETS: LazyLock<Regex> = LazyLock::new(|| {
     )).expect("valid secret redaction pattern")
 });
 
+pub(super) fn redact(text: &str) -> std::borrow::Cow<'_, str> {
+    SECRETS.replace_all(text, "[hidden]")
+}
+
 pub(super) fn clean(text: &str, limit: usize) -> String {
-    SECRETS
-        .replace_all(text, "[hidden]")
+    redact(text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

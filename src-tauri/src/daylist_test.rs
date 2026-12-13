@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory() as d:
                 setup(&root,&mut run,endpoint,None,&scenario,false).await?;
                 save(&root.join("active.json"),&run)?;
                 glyphchain::track_run(&root,&run)?;
-                app.enqueue_user(&run,"orchestrator".into(),scenario,vec![])?;
+                App::enqueue_user(&app.root,&run,"orchestrator".into(),scenario,vec![])?;
                 let queue=root.join(&run.id).join("mail");
                 time::timeout(Duration::from_secs(160),async{
                     loop {
