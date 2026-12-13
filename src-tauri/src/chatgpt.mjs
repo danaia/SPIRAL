@@ -23,11 +23,13 @@ async function main() {
   const { ModelRuntime } = await import(pathToFileURL(sdk).href);
   const runtime = await ModelRuntime.create({
     authPath: resolve("auth.json"), modelsStorePath: resolve("catalog.json"),
-    modelsPath: null, allowModelNetwork: false,
+    // A null modelsPath makes Pi ignore modelsStorePath and lose new IDs
+    // between the catalog process and the separate advice process.
+    modelsPath: resolve("guidance-models.json"), allowModelNetwork: false,
   });
   if (input.action === "logout") {
     await runtime.logout(provider);
-    return [];
+    return { ids: [], refreshed: false };
   }
   if (input.action === "login") {
     await runtime.login(provider, "oauth", {
@@ -44,9 +46,23 @@ async function main() {
       },
     });
   }
-  if (!(await runtime.listCredentials()).some(c => c.providerId === provider && c.type === "oauth")) return [];
+  if (!(await runtime.listCredentials()).some(c => c.providerId === provider && c.type === "oauth")) {
+    return { ids: [], refreshed: false };
+  }
+  if (input.action !== "advise") {
+    let refreshed = false;
+    try {
+      const result = await runtime.refresh({
+        providers: [provider], allowNetwork: true, force: true, signal: AbortSignal.timeout(6000),
+      });
+      refreshed = !result.aborted && result.errors.size === 0;
+    } catch {
+      // Keep the last usable catalog when the provider cannot be reached.
+    }
+    const ids = [...new Set((await runtime.getAvailable(provider)).map(m => m.id))];
+    return { ids, refreshed };
+  }
   const models = await runtime.getAvailable(provider);
-  if (input.action !== "advise") return models.map(m => m.id);
   const model = models.find(m => m.id === input.model);
   if (!model) throw Error();
   const reply = await runtime.completeSimple(model, {

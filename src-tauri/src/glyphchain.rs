@@ -167,6 +167,19 @@ fn project_key(project: &Path) -> String {
     format!("{:x}", Sha256::digest(project.as_os_str().as_bytes()))
 }
 
+// A new folder always starts from these defaults. Never copy the last project's
+// pause switch, approved programs, tokenizer or model restriction.
+fn new_project_settings() -> Settings {
+    Settings {
+        glyph_recall: true,
+        ..Settings::default()
+    }
+}
+
+pub(crate) fn project_settings(root: &Path, project: &Path) -> Result<Settings> {
+    read_settings(&db(root)?, &project_key(project))
+}
+
 fn read_settings(conn: &Connection, project: &str) -> Result<Settings> {
     let body: Option<String> = conn
         .query_row(
@@ -176,9 +189,10 @@ fn read_settings(conn: &Connection, project: &str) -> Result<Settings> {
         )
         .optional()
         .map_err(err)?;
-    let mut settings: Settings = body
-        .map(|body| serde_json::from_str(&body).map_err(err))
-        .unwrap_or_else(|| Ok(Settings::default()))?;
+    let Some(body) = body else {
+        return Ok(new_project_settings());
+    };
+    let mut settings: Settings = serde_json::from_str(&body).map_err(err)?;
     if settings.tokenizer_path.as_os_str().is_empty() {
         settings.glyph_recall = true;
     }
@@ -328,7 +342,7 @@ pub(crate) fn snapshot(root: &Path, project: &Path) -> Result<Option<RunConfig>>
 }
 
 pub(crate) fn run_settings(root: &Path, project: &Path) -> Result<(bool, Option<RunConfig>)> {
-    let mut settings = read_settings(&db(root)?, &project_key(project))?;
+    let mut settings = project_settings(root, project)?;
     if !settings.enabled {
         // Never execute a command from a disabled project configuration.
         settings.checks.clear();
@@ -1341,6 +1355,8 @@ fn fingerprint_sync(project: &Path, inputs: &[PathBuf]) -> Option<String> {
 
 #[derive(Serialize, Deserialize)]
 struct Evidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_key: Option<String>,
     check_id: String,
     program: PathBuf,
     args: Vec<String>,
@@ -1399,6 +1415,7 @@ async fn execute_check(project: &Path, check: &Check) -> Evidence {
             Err(_) => (None, "timed out", String::new()),
         };
     Evidence {
+        test_key: None,
         check_id: check.id.clone(),
         program: check.program.clone(),
         args: check.args.iter().map(|arg| clean(arg, 200)).collect(),
@@ -1419,6 +1436,8 @@ pub(crate) struct CheckRequest {
 
 #[derive(Deserialize)]
 struct Observation {
+    #[serde(default)]
+    test_key: Option<String>,
     before: String,
     passed: bool,
     output: String,
@@ -1570,7 +1589,15 @@ pub(crate) async fn requested_check(
         if obs.before.len() != 64 || !obs.before.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Missing source snapshot.".into());
         }
+        if obs
+            .test_key
+            .as_ref()
+            .is_some_and(|key| key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("Invalid test identifier.".into());
+        }
         let evidence = Evidence {
+            test_key: obs.test_key,
             check_id: "tester".into(),
             program: "Tester tool".into(),
             args: vec![],
@@ -1597,6 +1624,17 @@ pub(crate) async fn requested_check(
     } else {
         Err(detail)
     }
+}
+
+mod browser;
+
+pub(crate) fn browser_instructions(queue: &Path, task: &str) -> Option<String> {
+    if !valid_id(task) {
+        return None;
+    }
+    let brief: Mail =
+        serde_json::from_slice(&fs::read(queue.join(format!("{task}.sent"))).ok()?).ok()?;
+    browser::BrowserCheck::for_task(&brief.message).map(|gate| gate.instructions())
 }
 
 pub(crate) async fn verify(
@@ -1635,12 +1673,35 @@ pub(crate) async fn verify(
     let mut passed = true;
     let mut checks = Vec::new();
     if !config.enabled {
-        let latest:Option<(String,bool,String)> = db(root)?.query_row(
-            "SELECT id,passed,fingerprint FROM evidence WHERE run=?1 AND assignment=?2 AND json_extract(body,'$.check_id')='tester' ORDER BY rowid DESC LIMIT 1",
-            params![run.id,assignment],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional().map_err(err)?;
-        match latest {
-            Some((id, true, source)) if source == first => checks.push(id),
-            _ => return Err("The tester needs a passing test on the current files.".into()),
+        // Keep one current result per distinct command, even across tester restarts.
+        // Legacy observations without a key share the original tester slot.
+        let conn = db(root)?;
+        let mut statement = conn
+            .prepare(
+                "SELECT id,passed,fingerprint FROM evidence WHERE rowid IN (
+             SELECT MAX(rowid) FROM evidence WHERE run=?1 AND assignment=?2
+             AND json_extract(body,'$.check_id')='tester'
+             GROUP BY json_extract(body,'$.test_key'))",
+            )
+            .map_err(err)?;
+        let rows = statement
+            .query_map(params![run.id, assignment], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(err)?;
+        for row in rows {
+            let (id, success, source) = row.map_err(err)?;
+            if !success || source != first {
+                return Err("Run each failed or outdated test again on the current files.".into());
+            }
+            checks.push(id);
+        }
+        if checks.is_empty() {
+            return Err("The tester needs a passing test on the current files.".into());
         }
     }
     for check in &config.checks {
@@ -1681,6 +1742,32 @@ pub(crate) async fn verify(
     let brief = mail(task).ok_or("The checked task is missing.")?;
     if approach.sender != "builder" || approach.recipient != "tester" || brief.sender != "user" {
         return Err("The check could not be linked to recorded handoffs.".into());
+    }
+    if !config.enabled {
+        if let Some(gate) = browser::BrowserCheck::for_task(&brief.message) {
+            let conn = db(root)?;
+            let mut ready = false;
+            for check in &checks {
+                let body: String = conn
+                    .query_row(
+                        "SELECT body FROM evidence WHERE run=?1 AND id=?2",
+                        params![run.id, check],
+                        |r| r.get(0),
+                    )
+                    .map_err(err)?;
+                let evidence: Evidence = serde_json::from_str(&body).map_err(err)?;
+                if gate.accepts(&evidence.output, evidence.elapsed_ms) {
+                    ready = true;
+                    break;
+                }
+            }
+            if !ready {
+                return Err(format!(
+                    "Browser verification blocked. {}",
+                    gate.instructions()
+                ));
+            }
+        }
     }
     let lesson = Lesson {
         version: 1,
@@ -2073,6 +2160,7 @@ mod tests {
             };
             let observation = |before, passed| {
                 Some(Observation {
+                    test_key: Some("a".repeat(64)),
                     before,
                     passed,
                     elapsed_ms: 1,
@@ -2098,8 +2186,40 @@ mod tests {
             );
             assert!(verify(&root, &run, "2", "3", "1").await.is_err());
             let changed = requested_check(&root, &run, request(None), "pre2").await?;
-            requested_check(&root, &run, request(observation(changed, true)), "pass").await?;
+            let mut build = observation(changed.clone(), true).unwrap();
+            build.test_key = Some("b".repeat(64));
+            build.output = "npm run build".into();
+            requested_check(&root, &run, request(Some(build)), "build").await?;
+            assert!(
+                verify(&root, &run, "2", "3", "1").await.is_err(),
+                "a build must not hide a failed test"
+            );
+            requested_check(
+                &root,
+                &run,
+                request(observation(changed.clone(), true)),
+                "pass",
+            )
+            .await?;
+            let original = fs::read(queue.join("1.sent")).map_err(err)?;
+            crate::save(
+                &queue.join("1.sent"),
+                &serde_json::json!({"sender":"user","recipient":"orchestrator","message":"WebGPU 100+ FPS 1920 × 1080 60-second benchmark"}),
+            )?;
+            assert!(verify(&root, &run, "2", "3", "1")
+                .await
+                .unwrap_err()
+                .starts_with("Browser verification blocked."));
+            assert!(!learning::verified(&root, &run, "1")?);
+            fs::write(queue.join("1.sent"), original).map_err(err)?;
             verify(&root, &run, "2", "3", "1").await?;
+            assert_eq!(
+                db(&root)?
+                    .query_row("SELECT COUNT(*) FROM lesson_evidence", [], |row| row
+                        .get::<_, i64>(0))
+                    .map_err(err)?,
+                2
+            );
             run.id = "spiral-second".into();
             track_run(&root, &run)?;
             for role in 0..3 {
@@ -2114,6 +2234,67 @@ mod tests {
                     message.contains("G1|") && message.contains("cloud shading"),
                     "{message}"
                 );
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn new_folders_do_not_inherit_pauses_commands_or_private_lessons() -> Result<()> {
+        tauri::async_runtime::block_on(async {
+            let temp = tempfile::tempdir().map_err(err)?;
+            let root = temp.path().canonicalize().map_err(err)?;
+            let existing = root.join("existing");
+            save_settings(
+                &root,
+                &existing,
+                Settings {
+                    paused: true,
+                    enabled: true,
+                    tokenizer_model: "restricted".into(),
+                    checks: vec![Check {
+                        id: "private".into(),
+                        program: "/bin/false".into(),
+                        args: vec![],
+                        launcher: false,
+                    }],
+                    ..Default::default()
+                },
+            )?;
+            let mut previous = existing.clone();
+            for name in ["first", "second"] {
+                let folder = root.join(name);
+                fs::create_dir(&folder).map_err(err)?;
+                crate::ensure_repository(&folder).await?;
+                assert!(folder.join(".git").is_dir());
+                let graph = snapshot(&root, &folder)?.expect("verification on by default");
+                assert!(graph.automatic() && graph.check_ids().is_empty());
+                assert!(graph.settings.glyph_recall && graph.settings.tokenizer_model.is_empty());
+                let view = dashboard(&root, &folder, None, None, 0)?;
+                assert!(view.settings.glyph_recall && !view.settings.paused);
+                assert!(rank(&db(&root)?, &project_key(&folder), "", None, "contrast")?.is_empty());
+                let lesson = Lesson {
+                    version: 1,
+                    problem: "contrast".into(),
+                    action: "adjust shadows".into(),
+                };
+                let conn = db(&root)?;
+                conn.execute("INSERT INTO lessons(id,project,profile,body,state) VALUES(?1,?2,'',?3,'verified')",params![name,project_key(&folder),serde_json::to_string(&lesson).map_err(err)?]).map_err(err)?;
+                index_terms(&conn, name, &lesson, false)?;
+                assert_eq!(
+                    rank(&conn, &project_key(&folder), "", None, "contrast")?,
+                    [name]
+                );
+                assert!(run_settings(&root, &previous)?.0);
+                save_settings(
+                    &root,
+                    &folder,
+                    Settings {
+                        paused: true,
+                        ..Default::default()
+                    },
+                )?;
+                previous = folder;
             }
             Ok(())
         })

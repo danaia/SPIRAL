@@ -42,7 +42,10 @@
   </header>
   <main>
     <form id="setup" class="card setup">
-      <h2>Run setup</h2>
+      <div class="setup-heading">
+        <h2>Run setup</h2>
+        <button id="setup-memory" type="button" aria-haspopup="dialog" aria-controls="dashboard-settings-dialog" disabled>Memory</button>
+      </div>
       <div class="folder-field">
         <label for="folder">Work folder</label>
         <div class="folder-controls">
@@ -255,7 +258,7 @@
         <section id="settings-project">
           <label class="run-option"><input id="learn-project" type="checkbox"> Learn from this project</label>
           <p id="settings-mode"></p>
-          <p>Changes apply to your next run.</p>
+          <p>Changes apply to this folder on your next run. New projects always start with memory on.</p>
           <div id="test-choice">
             <label class="run-option"><input id="dashboard-enabled" type="checkbox"> Choose specific tests instead</label>
             <p>By default, SPIRAL records the tests your tester runs. Choose this if you want to require your own commands.</p>
@@ -478,12 +481,13 @@
         <legend>OpenAI guidance</legend>
         <div class="provider-actions">
           <button id="chatgpt-login" type="button">Sign in with ChatGPT</button>
+          <button id="chatgpt-refresh" type="button" hidden>Refresh models</button>
           <button id="chatgpt-logout" type="button" hidden>Sign out</button>
           <span class="provider-status" id="chatgpt-status" role="status"></span>
         </div>
         <label for="guidance-model">Guidance model</label>
-        <select id="guidance-model" aria-describedby="guidance-note"><option value="auto">Automatic · use ChatGPT when signed in</option><option value="">Off · keep repairs with the team</option></select>
-        <p id="guidance-note">Automatic uses your signed-in ChatGPT account. After two failed attempts or missed requirements, SPIRAL can ask for help once per task. It sends part of the task and both test errors to the model you choose. These may include private details. Usage limits or fees may apply.</p>
+        <select id="guidance-model" aria-describedby="guidance-note"><option value="auto">Automatic · prefer Astra 6.3</option><option value="">Off · keep repairs with the team</option></select>
+        <p id="guidance-note">Automatic prefers Astra 6.3. If unavailable, it chooses another listed ChatGPT model. After two failed attempts or missed requirements, SPIRAL can ask for help once per task. It sends part of the task and both test errors to the model you choose. These may include private details. Usage limits or fees may apply.</p>
       </fieldset>
       <fieldset>
         <legend>OpenAI API key</legend>

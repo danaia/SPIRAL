@@ -48,40 +48,48 @@ async fn bridge(root: &Path, input: Value, seconds: u64) -> Result<Value> {
     serde_json::from_slice(&output.stdout).map_err(|_| "Unexpected Pi response.".into())
 }
 
-pub(crate) async fn models(root: &Path) -> Result<Vec<String>> {
-    if !root.join("guidance/auth.json").exists() {
-        return Ok(vec![]);
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Catalog {
+    ids: Vec<String>,
+    refreshed: bool,
+    #[serde(default)]
+    automatic: Option<String>,
+}
+
+async fn catalog(root: &Path, action: &str) -> Result<Catalog> {
+    if action == "status" && !root.join("guidance/auth.json").exists() {
+        return Ok(Catalog::default());
     }
-    serde_json::from_value(bridge(root, json!({"action":"status"}), 12).await?).map_err(crate::err)
+    let _guard = LOGIN.lock().await;
+    let mut catalog: Catalog = serde_json::from_value(
+        bridge(
+            root,
+            json!({"action":action}),
+            if action == "login" { 190 } else { 14 },
+        )
+        .await?,
+    )
+    .map_err(crate::err)?;
+    catalog.automatic = crate::automatic_advisor(catalog.ids.clone()).map(|choice| choice.model);
+    if action == "login" && catalog.ids.is_empty() {
+        return Err("No ChatGPT guidance models available.".into());
+    }
+    Ok(catalog)
+}
+
+pub(crate) async fn models(root: &Path) -> Result<Vec<String>> {
+    Ok(catalog(root, "status").await?.ids)
 }
 
 #[tauri::command]
 pub(crate) async fn chatgpt_guidance(
     app: tauri::State<'_, App>,
     action: String,
-) -> Result<Vec<String>> {
-    if action == "status" {
-        return models(&app.root).await;
-    }
-    if !matches!(action.as_str(), "login" | "logout") {
+) -> Result<Catalog> {
+    if !matches!(action.as_str(), "status" | "login" | "logout") {
         return Err("Invalid sign-in action".into());
     }
-    let _guard = LOGIN
-        .try_lock()
-        .map_err(|_| "Sign-in already in progress.")?;
-    let ids: Vec<String> = serde_json::from_value(
-        bridge(
-            &app.root,
-            json!({"action":action}),
-            if action == "login" { 185 } else { 12 },
-        )
-        .await?,
-    )
-    .map_err(crate::err)?;
-    if action == "login" && ids.is_empty() {
-        return Err("No ChatGPT guidance models available.".into());
-    }
-    Ok(ids)
+    catalog(&app.root, &action).await
 }
 
 pub(crate) async fn advise(
@@ -113,7 +121,7 @@ mod tests {
             for action in ["status", "logout", "status"] {
                 assert_eq!(
                     bridge(root.path(), json!({"action":action}), 12).await?,
-                    json!([])
+                    json!({"ids":[],"refreshed":false})
                 );
             }
             Ok(())

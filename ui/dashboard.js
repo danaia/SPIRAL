@@ -232,6 +232,12 @@
     mode.textContent = settings.paused ? "Next run · learning paused" :
       settings.enabled ? "Next run · custom tests" : "Next run · automatic tests";
     if (runtime) mode.textContent = runtime;
+    else if (!settings.paused) {
+      const local = config.selections.some(c => c.provider === "local" && (!settings.tokenizer_model || c.model === settings.tokenizer_model));
+      const recall = local ? (settings.glyph_recall ? "G1 on" : "Text recall") : "No matching local agent";
+      const advisor = config.guidance_off ? "AI help off" : config.advisor?.model || automaticGuidance || "Astra 6.3 preferred";
+      mode.textContent += " · " + recall + " · " + advisor;
+    }
     const counts = [
       [summary.available, "Verified lessons", summary.shared + " shared · " + summary.excluded + " excluded"],
       [summary.reports ?? 0, "Past reports", "From this project"],
@@ -249,7 +255,7 @@
     const path = get("learning-path");
     const stages = [
       ["Recalled", ["retrieval"]], ["G1 blocks", ["glyph"]], ["Failed checks", ["check_failed"]], ["Repairs", ["repair"]],
-      ["Advisor", ["advisor"]], ["Passed checks", ["check_passed"]], ["Verified", ["lesson"]], ["Paused", ["paused"]],
+      ["Blocked", ["blocked"]], ["Advisor", ["advisor"]], ["Passed checks", ["check_passed"]], ["Verified", ["lesson"]], ["Paused", ["paused"]],
     ];
     const activity = recorded.filter(item => task && item.task === task);
     const links = [];
@@ -266,7 +272,9 @@
       button.addEventListener("click", () => inspect(events.indexOf(last)));
       links.push(button);
     }
-    path.replaceChildren(element("span", "", links.length ? "Task so far" :
+    const state = activity.findLast(item => ["blocked", "lesson", "paused", "repair", "handoff", "check_failed", "check_passed"].includes(item.kind));
+    const status = {blocked: "Verification blocked", lesson: "Verified", paused: "Paused", repair: "Fix in progress", check_failed: "Check failed"}[state?.kind] || "Not yet verified";
+    path.replaceChildren(element("span", "", task ? status : links.length ? "Task so far" :
       !settings ? "" : settings.paused ? "Learning is paused for the next run. Turn it back on in Settings." :
       !settings.enabled ? "SPIRAL saves a lesson after the tester passes a check on the current files." :
       "SPIRAL saves a lesson when all your tests pass."), ...links);
@@ -280,7 +288,7 @@
     const task = event?.task || linked?.task || recorded.findLast(item => item.task)?.task;
     showPath(recorded, task);
     const eligible = recorded.filter(item => item.task === task &&
-      item.node && ["task", "retrieval", "handoff", "repair", "advisor", "paused", "check_passed", "check_failed", "lesson"].includes(item.kind));
+      item.node && ["task", "retrieval", "handoff", "repair", "advisor", "blocked", "paused", "check_passed", "check_failed", "lesson"].includes(item.kind));
     const root = eligible.find(item => item.kind === "task");
     const results = eligible.filter(item => item.kind !== "task").slice(-14);
     const byId = new Map((root ? [root, ...results] : results).map(item => [item.node, item]));

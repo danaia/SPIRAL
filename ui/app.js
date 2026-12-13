@@ -184,6 +184,55 @@ function chime(event) {
 get("launch-project").addEventListener("click", () => action(() => invoke("launch_project", {
   folder: get("folder").value
 })));
+// Show the current run's frozen choice, or the selected folder's next-run choice.
+// Folder changes can resolve out of order while a path is being typed.
+const memoryButton = get("setup-memory");
+let memoryFolder, memorySettings, memoryRequest = 0, memoryTimer;
+function showMemoryState(run) {
+  const enabled = run ? Boolean(run.graph) : memorySettings ? !memorySettings.paused : null;
+  memoryButton.disabled = !memorySettings || busy;
+  if (enabled === null) {
+    delete memoryButton.dataset.state;
+    memoryButton.textContent = "Memory";
+    memoryButton.title = "Choose a project folder to see its memory settings.";
+    return;
+  }
+  memoryButton.dataset.state = enabled ? "on" : "paused";
+  memoryButton.textContent = enabled ? "Memory on" : "Memory paused";
+  memoryButton.title = run ? "Current run. Open settings to change the next run." : "Learning settings for this folder";
+}
+
+function refreshMemoryChoice(run, reload = false) {
+  const folder = get("folder").value.trim();
+  if (!reload && memoryFolder === folder) {
+    showMemoryState(run);
+    return;
+  }
+  memoryFolder = folder;
+  memorySettings = null;
+  showMemoryState(run);
+  const request = ++memoryRequest;
+  clearTimeout(memoryTimer);
+  if (!folder || !window.__TAURI__) return;
+  memoryTimer = setTimeout(async () => {
+    try {
+      const settings = await invoke("project_learning_settings", { folder });
+      if (request !== memoryRequest || folder !== get("folder").value.trim()) return;
+      memorySettings = settings;
+      showMemoryState(run);
+    } catch {
+      if (request === memoryRequest) memoryButton.title = "Unable to read memory settings for this folder.";
+    }
+  }, 150);
+}
+memoryButton.addEventListener("click", () => {
+  if (memorySettings && memoryFolder === get("folder").value.trim()) {
+    window.openLearningSettings(memoryFolder, memorySettings);
+  }
+});
+window.addEventListener("spiral-settings-saved", () => refreshMemoryChoice(null, true));
+get("folder").addEventListener("input", () => refreshMemoryChoice(null));
+
 let launcherRequest = 0;
 async function refreshLauncher() {
   const request = ++launcherRequest;
@@ -279,6 +328,7 @@ try {
 }
 const catalogs = { local: null, openai: null, chatgpt: [] };
 const guidance = get("guidance-model");
+let automaticGuidance = null;
 const guidanceValue = choice => choice ? JSON.stringify({ provider: choice.provider, model: choice.model }) : "";
 function fillGuidance(selected = guidance.value) {
   const options = new Map();
@@ -289,7 +339,7 @@ function fillGuidance(selected = guidance.value) {
     }
   }
   if (selected && selected !== "auto" && !options.has(selected)) options.set(selected, "Reconnect · " + JSON.parse(selected).model);
-  guidance.replaceChildren(new Option("Automatic · use ChatGPT when signed in", "auto"), new Option("Off · keep repairs with the team", ""),
+  guidance.replaceChildren(new Option("Automatic · " + (automaticGuidance || "prefer Astra 6.3"), "auto"), new Option("Off · keep repairs with the team", ""),
     ...Array.from(options, ([value, label]) => new Option(label, value)));
   guidance.value = selected;
 }
@@ -299,14 +349,20 @@ async function chatgptAuth(action) {
   if (authBusy) return;
   authBusy = true;
   const login = get("chatgpt-login"), logout = get("chatgpt-logout");
-  login.disabled = logout.disabled = true;
-  providerStatus("chatgpt", action === "login" ? "Complete sign-in in your browser…" : "Checking connection…");
+  const update = get("chatgpt-refresh");
+  update.disabled = login.disabled = logout.disabled = true;
+  providerStatus("chatgpt", action === "login" ? "Complete sign-in in your browser…" : action === "logout" ? "Signing out…" : "Refreshing ChatGPT models…");
   try {
-    catalogs.chatgpt = await invoke("chatgpt_guidance", { action });
+    const catalog = await invoke("chatgpt_guidance", { action });
+    catalogs.chatgpt = catalog.ids;
+    automaticGuidance = catalog.automatic;
     const connected = catalogs.chatgpt.length > 0;
-    logout.hidden = !connected;
+    update.hidden = logout.hidden = !connected;
     login.textContent = connected ? "Reconnect" : "Sign in with ChatGPT";
-    providerStatus("chatgpt", connected ? "Connected · automatic guidance available" : "Signed out");
+    const checkedAt = new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"});
+    providerStatus("chatgpt", !connected ? "Signed out" : catalog.refreshed
+      ? catalogs.chatgpt.length + " models · Updated " + checkedAt
+      : "Couldn’t refresh. Showing saved models.", connected && !catalog.refreshed);
     if (action === "logout" && config.advisor?.provider === "chatgpt") {
       config = { ...config, advisor: null };
       localStorage.setItem("spiral-models", JSON.stringify(config));
@@ -316,9 +372,10 @@ async function chatgptAuth(action) {
     providerStatus("chatgpt", String(error), true);
   } finally {
     authBusy = false;
-    login.disabled = logout.disabled = false;
+    update.disabled = login.disabled = logout.disabled = false;
   }
 }
+get("chatgpt-refresh").addEventListener("click", () => chatgptAuth("status"));
 get("chatgpt-login").addEventListener("click", () => chatgptAuth("login"));
 get("chatgpt-logout").addEventListener("click", () => chatgptAuth("logout"));
 const contextFormat = new Intl.NumberFormat();
@@ -486,6 +543,7 @@ async function refresh() {
       get("folder").value = snapshot.run.folder;
       get("blender-mcp").checked = Boolean(snapshot.run.blender_mcp);
     }
+    refreshMemoryChoice(snapshot?.run);
     get("project").textContent = snapshot?.run.folder ?? "";
     void refreshLauncher();
     get("empty").hidden = active;
@@ -567,6 +625,7 @@ get("choose-folder").addEventListener("click", () => action(async () => {
   const folder = await invoke("choose_work_folder", { current: get("folder").value });
   if (folder !== null) {
     get("folder").value = folder;
+    refreshMemoryChoice(null);
     get("launch-project").hidden = true;
     localStorage.setItem("spiral-work-folder", folder);
     void refreshLauncher();

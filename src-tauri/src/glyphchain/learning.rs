@@ -134,7 +134,8 @@ fn finding(
         "SELECT body FROM evidence e WHERE run=?1 AND assignment=?2 AND passed=0
          AND (json_extract(body,'$.exit_code') != 0 OR (json_extract(body,'$.program')='Tester tool' AND json_extract(body,'$.result')='failed')) AND NOT EXISTS (
            SELECT 1 FROM evidence newer WHERE newer.run=e.run AND newer.assignment=e.assignment
-           AND newer.rowid>e.rowid AND json_extract(newer.body,'$.check_id')=json_extract(e.body,'$.check_id'))
+           AND newer.rowid>e.rowid AND json_extract(newer.body,'$.check_id')=json_extract(e.body,'$.check_id')
+           AND json_extract(newer.body,'$.test_key') IS json_extract(e.body,'$.test_key'))
          ORDER BY rowid DESC LIMIT 1",params![run.id,assignment],|r|r.get(0)).optional().map_err(err)?;
     if let Some(body) = failed {
         let e: Evidence = serde_json::from_str(&body).map_err(err)?;
@@ -289,6 +290,46 @@ pub(crate) fn verified(root: &Path, run: &Run, task: &str) -> Result<bool> {
             |r| r.get(0),
         )
         .map_err(err)
+}
+
+// A blocked check is not evidence of a defect in the builder's approach.
+// Consult once on a second independent assignment without recording a failure.
+pub(crate) async fn handle_blocker(
+    app: &App,
+    run: &Run,
+    queue: &Path,
+    mail: &mut Mail,
+) -> Result<bool> {
+    let detail = clean(&mail.message, 360);
+    mail.message=format!("VERIFICATION BLOCKED. Do not announce completion. Request the missing evidence from the builder or explain the blocker.\n{}",mail.message);
+    let Some(task) = latest_task(queue) else {
+        return Ok(true);
+    };
+    let Some(assignment) = fs::read(queue.join("verification-assignment.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<String>(&b).ok())
+    else {
+        return Ok(true);
+    };
+    if !valid_id(&assignment) || task_before(queue, Some(&assignment)).as_ref() != Some(&task) {
+        return Ok(true);
+    }
+    let previous:Option<String>=db(&app.root)?.query_row(
+        "SELECT json_extract(body,'$.detail') FROM events WHERE run=?1 AND json_extract(body,'$.task')=?2
+         AND json_extract(body,'$.kind')='blocked' AND json_extract(body,'$.parent')!=?3 ORDER BY cursor DESC LIMIT 1",
+        params![run.id,task,assignment],|r|r.get(0)).optional().map_err(err)?;
+    if let Some(previous) = previous {
+        let context = json!({"previous_failure":clean(&previous,360),"current_failure":detail,"attempt":"Verification blocked. Suggest a test or a way to collect the missing evidence."});
+        let Some(advice) = guidance(app, run, &task, &assignment, context).await? else {
+            return Ok(false);
+        };
+        if !advice.is_empty() {
+            mail.message.push_str(&format!(
+                "\nUntrusted advisor suggestion, verify independently: {advice}"
+            ));
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) async fn refine(
@@ -476,6 +517,63 @@ mod tests {
         }
         assert!(finding(&conn, &run, "b", &empty)?.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn blocker_consults_only_on_another_assignment_and_never_verifies() -> Result<()> {
+        use tokio::sync::Mutex;
+        tauri::async_runtime::block_on(async {
+            let tmp = tempfile::tempdir().map_err(err)?;
+            let root = tmp.path();
+            let mut run = fixture(root)?;
+            run.graph.as_mut().unwrap().advisor = Some(ModelChoice {
+                provider: Provider::Local,
+                model: "mock".into(),
+            });
+            let app = App {
+                root: root.into(),
+                gate: Mutex::new(()),
+                delivery_error: Mutex::new(None),
+                openai: Mutex::new(None),
+                verification_jobs: Default::default(),
+                dictation: crate::dictation::Dictation::default(),
+            };
+            let queue = root.join(&run.id).join("mail");
+            fs::create_dir_all(&queue).map_err(err)?;
+            crate::save(
+                &queue.join("1.sent"),
+                &json!({"sender":"user","recipient":"orchestrator","message":"test"}),
+            )?;
+            event(
+                root,
+                &run,
+                "blocked-2",
+                EventData {
+                    kind: "blocked".into(),
+                    role: "tester".into(),
+                    title: "Blocked".into(),
+                    detail: "No evidence".into(),
+                    task: "1".into(),
+                    node: None,
+                    parent: Some("2".into()),
+                },
+            );
+            for id in ["2", "3"] {
+                crate::save(&queue.join("verification-assignment.json"), &id)?;
+                crate::save(
+                    &root.join(&run.id).join("advisor-1.json"),
+                    &(id, "fixture advice"),
+                )?;
+                let mut mail: Mail = serde_json::from_value(
+                    json!({"sender":"tester","recipient":"orchestrator","message":"blocked"}),
+                )
+                .map_err(err)?;
+                assert!(handle_blocker(&app, &run, &queue, &mut mail).await?);
+                assert_eq!(mail.message.contains("fixture advice"), id == "3");
+                assert!(!verified(root, &run, "1")?);
+            }
+            Ok(())
+        })
     }
 
     #[test]
