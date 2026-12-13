@@ -602,6 +602,15 @@ get("stop").addEventListener("click", () => {
 
 document.addEventListener("DOMContentLoaded", () => {
   if (window.__TAURI__) {
+    void invoke("host_platform").then(os => {
+      const name = { macos: "macOS", linux: "Linux" }[os];
+      if (!name) return;
+      const badge = get("host-platform");
+      badge.dataset.os = os;
+      badge.dataset.tooltip = `${name} · Supported`;
+      badge.setAttribute("aria-label", `Running on ${name}, supported by SPIRAL`);
+      badge.hidden = false;
+    }).catch(() => {});
     invoke("list_profiles").then(available => {
       const known = new Set(profiles.map(profile => profile.id));
       profiles = [...available.filter(profile => !known.has(profile.id)), ...profiles];
