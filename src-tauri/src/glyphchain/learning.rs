@@ -37,6 +37,7 @@ pub(super) fn identity(
 
 #[derive(Serialize)]
 pub(super) struct Summary {
+    reports: i64,
     available: i64,
     shared: i64,
     excluded: i64,
@@ -53,7 +54,8 @@ pub(super) fn summary(conn: &Connection, project: &str) -> Result<Summary> {
         SELECT COUNT(*) FILTER(WHERE state='verified'),COUNT(shared) FILTER(WHERE state='verified'),
         COUNT(*) FILTER(WHERE state!='verified'), (SELECT COUNT(*) FROM tasks WHERE done),
         (SELECT COUNT(*) FROM tasks WHERE done AND NOT retried),
-        (SELECT COUNT(*) FROM tasks WHERE done AND retried) FROM lessons WHERE project=?1",
+        (SELECT COUNT(*) FROM tasks WHERE done AND retried),
+        (SELECT COUNT(*) FROM historical WHERE project=?1) FROM lessons WHERE project=?1",
         [project],
         |r| {
             Ok(Summary {
@@ -63,6 +65,7 @@ pub(super) fn summary(conn: &Connection, project: &str) -> Result<Summary> {
                 completed: r.get(3)?,
                 first_pass: r.get(4)?,
                 repaired: r.get(5)?,
+                reports: r.get(6)?,
             })
         },
     )
@@ -129,7 +132,7 @@ fn finding(
 ) -> Result<Option<(String, String)>> {
     let failed:Option<String> = conn.query_row(
         "SELECT body FROM evidence e WHERE run=?1 AND assignment=?2 AND passed=0
-         AND json_extract(body,'$.exit_code') != 0 AND NOT EXISTS (
+         AND (json_extract(body,'$.exit_code') != 0 OR (json_extract(body,'$.program')='Tester tool' AND json_extract(body,'$.result')='failed')) AND NOT EXISTS (
            SELECT 1 FROM evidence newer WHERE newer.run=e.run AND newer.assignment=e.assignment
            AND newer.rowid>e.rowid AND json_extract(newer.body,'$.check_id')=json_extract(e.body,'$.check_id'))
          ORDER BY rowid DESC LIMIT 1",params![run.id,assignment],|r|r.get(0)).optional().map_err(err)?;
@@ -138,9 +141,11 @@ fn finding(
         return Ok(Some((
             "failed".into(),
             format!(
-                "{} failed (exit {}) · {}",
+                "{} failed{} · {}",
                 e.check_id,
-                e.exit_code.unwrap_or_default(),
+                e.exit_code
+                    .map(|n| format!(" (exit {n})"))
+                    .unwrap_or_default(),
                 clean(&e.output, 320)
             ),
         )));
@@ -347,7 +352,7 @@ pub(crate) async fn refine(
         action: clean(&approach.message, 560),
     };
 
-    let (outcome, reason, round, failures, previous) = {
+    let (_, reason, round, failures, previous) = {
         let conn = db(&app.root)?;
         let key = identity(
             &conn,
@@ -372,10 +377,10 @@ pub(crate) async fn refine(
         }
         record(&conn, run, &task, assignment, &key, &outcome, &reason)?;
         let (round,failures):(i64,i64)=conn.query_row(
-            "SELECT COUNT(*),COUNT(*) FILTER(WHERE outcome='failed') FROM attempts WHERE run=?1 AND task=?2",
+            "SELECT COUNT(*),COUNT(*) FILTER(WHERE outcome IN ('failed','gap')) FROM attempts WHERE run=?1 AND task=?2",
             params![run.id,task],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
         let previous:String=conn.query_row(
-            "SELECT reason FROM attempts WHERE run=?1 AND task=?2 AND assignment!=?3 AND outcome='failed' ORDER BY at DESC LIMIT 1",
+            "SELECT reason FROM attempts WHERE run=?1 AND task=?2 AND assignment!=?3 AND outcome IN ('failed','gap') ORDER BY at DESC LIMIT 1",
             params![run.id,task,assignment],|r|r.get(0)).optional().map_err(err)?.unwrap_or_default();
         (outcome, reason, round, failures, previous)
     };
@@ -383,7 +388,7 @@ pub(crate) async fn refine(
         return pause("Three repair rounds exhausted. Review the blocker.");
     }
     let mut note = format!("Refinement {round}/3 · {reason}\nAddress only this gap. Preserve passing behavior and resubmit for independent checks.");
-    if failures == 2 && outcome == "failed" {
+    if failures == 2 {
         let context =
             json!({"previous_failure":previous,"current_failure":reason,"attempt":lesson.action});
         let Some(advice) = guidance(app, run, &task, assignment, context).await? else {

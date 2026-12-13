@@ -11,7 +11,9 @@
   <script src="terminal.js" defer></script>
   <script src="dictation.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="learning-settings.js" defer></script>
   <script src="dashboard.js" defer></script>
+  <script src="global-learning.js" defer></script>
   <script src="attachments.js" defer></script>
   <script src="code-workspace.js" defer></script>
 </head>
@@ -157,9 +159,10 @@
             <p id="dashboard-status" role="status">Choose a work folder to view its activity.</p>
           </div>
           <div class="dashboard-controls">
+            <button id="open-global" type="button">Global learning</button>
             <button id="dashboard-live" type="button" aria-pressed="true">Live</button>
             <select id="dashboard-replay" aria-label="Replay a recent run"><option value="">Recent runs</option></select>
-            <button id="dashboard-settings-open" type="button" disabled>Settings</button>
+            <button id="dashboard-settings-open" type="button">Settings</button>
           </div>
         </div>
         <section class="dashboard-panel" id="learning" aria-label="Project learning" hidden>
@@ -201,19 +204,119 @@
       </section>
     </section>
   </main>
+  <dialog id="global-learning" aria-labelledby="global-title">
+    <header><h2 id="global-title">Global learning</h2>
+      <button type="button" id="global-refresh">Refresh</button>
+      <button type="button" data-dashboard-close="global-learning">Close</button>
+    </header>
+    <p id="global-status" role="status"></p>
+    <div id="global-content" hidden>
+      <div id="global-counts"></div>
+      <section class="global-summary">
+        <h3>AI summary</h3>
+        <p id="global-answer"></p>
+        <small id="global-source"></small>
+        <details>
+          <summary>Generate from verified lessons</summary>
+          <p id="global-disclosure"></p>
+          <button id="global-generate" type="button" class="primary">Generate summary</button>
+        </details>
+      </section>
+      <h3>Learning over time</h3>
+      <div id="global-history"><table>
+        <thead><tr><th>Date</th><th>Verified</th><th>Recalled</th><th>G1 blocks</th><th>Repairs</th><th>Checks passed</th></tr></thead>
+        <tbody id="global-days"></tbody>
+      </table></div>
+      <p>Verified counts successful reports. A recall can supply a G1 block to multiple roles.</p>
+      <h3>Lesson library</h3>
+      <div class="global-filters">
+        <input type="search" id="global-search" placeholder="Search problems or approaches" aria-label="Search lessons">
+        <select id="global-project" aria-label="Filter project"></select>
+        <select id="global-state" aria-label="Filter status">
+          <option value="">All states</option><option value="verified">Verified</option>
+          <option value="archived">Archived</option><option value="rejected">Rejected</option>
+        </select>
+      </div>
+      <p id="global-matches"></p>
+      <div id="global-lessons"></div>
+      <button id="global-more" type="button">Show more</button>
+    </div>
+  </dialog>
   <dialog id="dashboard-settings-dialog" class="dashboard-dialog" aria-labelledby="dashboard-settings-title">
     <form id="dashboard-settings-form">
-      <h2 id="dashboard-settings-title">Project knowledge settings</h2>
-      <p>Graph mode and approved checks apply at the start of the next run.</p>
-      <label class="run-option"><input id="dashboard-enabled" type="checkbox"> Enable graph recall and runtime verification</label>
-      <label class="run-option"><input id="dashboard-launcher" type="checkbox"> Require a launcher check</label>
-      <label>Approved checks (JSON)<textarea id="dashboard-checks" rows="6" spellcheck="false" placeholder='[{"id":"test","program":"/absolute/path/to/cargo","args":["test"]}]'></textarea></label>
-      <label>Additional source files to fingerprint <textarea id="dashboard-inputs" rows="2" spellcheck="false" placeholder="Paths relative to the work folder, one per line"></textarea></label>
-      <label>Vulkan SDK version <input id="dashboard-sdk" placeholder="1.4.321.1"></label>
-      <label>Local model ID <input id="dashboard-model" placeholder="qwen/qwen4-35b-a3b"></label>
-      <label>Tokenizer JSON path <input id="dashboard-tokenizer" placeholder="/absolute/path/to/tokenizer.json"></label>
+      <h2 id="dashboard-settings-title">Learning settings</h2>
+      <nav aria-label="Learning settings">
+        <button type="button" data-page="project">Learning</button>
+        <button type="button" data-page="recall">AI help</button>
+        <button type="button" data-page="memory">All memory</button>
+      </nav>
+      <div class="settings-body">
+        <p id="settings-folder"></p>
+        <section id="settings-project">
+          <label class="run-option"><input id="learn-project" type="checkbox"> Learn from this project</label>
+          <p id="settings-mode"></p>
+          <p>Changes apply to your next run.</p>
+          <div id="test-choice">
+            <label class="run-option"><input id="dashboard-enabled" type="checkbox"> Choose specific tests instead</label>
+            <p>By default, SPIRAL records the tests your tester runs. Choose this if you want to require your own commands.</p>
+          </div>
+          <div id="test-options" hidden>
+            <div class="check-bar"><strong>Tests you allow</strong><button type="button" id="add-check">+ Add test</button></div>
+            <p>Git starts automatically. Only add commands you trust. SPIRAL can run them in this folder.</p>
+            <div id="dashboard-checks"></div>
+            <label class="run-option"><input id="dashboard-launcher" type="checkbox"> Require a test that opens the app</label>
+            <details id="settings-advanced">
+              <summary>Advanced project options</summary>
+              <label>Extra files to watch for changes<textarea id="dashboard-inputs" rows="2" spellcheck="false" placeholder="One path per line, starting inside this folder"></textarea></label>
+              <label>Vulkan SDK version · for sharing Rust graphics lessons only<input id="dashboard-sdk" placeholder="Optional"></label>
+            </details>
+          </div>
+        </section>
+        <section id="settings-recall" hidden>
+          <strong>Ask another AI for help</strong>
+          <p id="settings-guidance"></p>
+          <strong>Use lessons that passed tests</strong>
+          <p id="settings-recall-status"></p>
+          <details id="model-options">
+            <summary>Advanced options for local AI models</summary>
+            <p>Leave the name blank to share relevant lessons with all local agents. Enter a name to limit them to one model.</p>
+            <label>Model name<input id="dashboard-model" list="settings-models" placeholder="Choose a model or enter its exact name"></label>
+            <datalist id="settings-models"></datalist>
+            <label class="run-option"><input type="checkbox" id="dashboard-glyph"> Use compact lessons (G1)</label>
+            <p>A tokenizer helps SPIRAL measure how much text the model can read. Regular text needs this file. G1 can use a small size limit instead.</p>
+            <label>Full path to the model’s tokenizer file<input id="dashboard-tokenizer" placeholder="/path/to/tokenizer.json"></label>
+          </details>
+        </section>
+        <section id="settings-memory" hidden>
+          <p id="settings-no-folder" hidden>Choose a work folder and reopen Settings to change how SPIRAL learns.</p>
+          <strong>All projects on this Mac</strong>
+          <p id="settings-counts" role="status"></p>
+          <p>This deletes lessons, ratings, test results, dashboard activity and AI summaries for every project.</p>
+          <p>You can still restore past work from History. SPIRAL will ignore those runs when it learns again. Your files, settings, models and sign-ins stay the same.</p>
+          <button type="button" id="clear-memory" class="memory-danger">Clear all memory…</button>
+        </section>
+      </div>
       <p id="dashboard-settings-error" role="alert"></p>
-      <div class="actions"><button type="button" data-dashboard-close="dashboard-settings-dialog">Cancel</button><button type="submit" class="primary">Save settings</button></div>
+      <div class="actions"><button type="button" id="settings-close" data-dashboard-close="dashboard-settings-dialog">Cancel</button><button id="settings-save" type="submit" class="primary">Save settings</button></div>
+    </form>
+  </dialog>
+  <template id="check-template">
+    <details class="approved-check" open>
+      <summary></summary>
+      <label>Test name<input class="check-id" placeholder="test" maxlength="72"></label>
+      <label>Full path to the program<input class="check-program" placeholder="/usr/bin/python3" spellcheck="false"></label>
+      <div class="check-args"></div>
+      <button type="button" class="add-arg">+ Add input</button>
+      <div class="check-bar"><label class="run-option"><input class="check-launcher" type="checkbox"> This test opens the app</label><button type="button" class="remove-check">Remove</button></div>
+    </details>
+  </template>
+  <dialog id="confirm-memory" class="dashboard-dialog" aria-labelledby="confirm-title">
+    <form>
+      <h2 id="confirm-title">Clear memory for all projects?</h2>
+      <p>This permanently clears SPIRAL’s learning on this Mac. Past runs stay in History and will no longer inform new runs. This cannot be undone.</p>
+      <label>Type CLEAR to confirm<input id="memory-confirmation" autocomplete="off" spellcheck="false" autofocus></label>
+      <p role="alert" id="memory-error"></p>
+      <div class="actions"><button type="button" data-dashboard-close="confirm-memory">Cancel</button><button type="submit" class="memory-danger" disabled>Clear all memory</button></div>
     </form>
   </dialog>
   <dialog id="dashboard-review-dialog" class="dashboard-dialog" aria-labelledby="dashboard-review-title">
@@ -379,8 +482,8 @@
           <span class="provider-status" id="chatgpt-status" role="status"></span>
         </div>
         <label for="guidance-model">Guidance model</label>
-        <select id="guidance-model" aria-describedby="guidance-note"><option value="">Off · keep repairs with the team</option></select>
-        <p id="guidance-note">Applies to all new runs with graph mode enabled in Dashboard settings. After two failed assignments, the selected provider receives short excerpts from the Builder handoff and both check failures, once per task. Redaction may miss sensitive text. Plan limits or API charges may apply.</p>
+        <select id="guidance-model" aria-describedby="guidance-note"><option value="auto">Automatic · use ChatGPT when signed in</option><option value="">Off · keep repairs with the team</option></select>
+        <p id="guidance-note">Automatic uses your signed-in ChatGPT account. After two failed attempts or missed requirements, SPIRAL can ask for help once per task. It sends part of the task and both test errors to the model you choose. These may include private details. Usage limits or fees may apply.</p>
       </fieldset>
       <fieldset>
         <legend>OpenAI API key</legend>

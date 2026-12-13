@@ -71,7 +71,6 @@
     settings = null;
     get("learning").hidden = true;
     get("learning-stats").replaceChildren();
-    get("dashboard-settings-open").disabled = true;
     render();
   }
 
@@ -163,9 +162,8 @@
       const previousCount = events.length;
       events.push(...received);
       settings = snapshot.settings;
-      showLearning(snapshot.learning);
+      showLearning(snapshot.learning, snapshot.runtime);
       updateReplay(snapshot.recent);
-      get("dashboard-settings-open").disabled = false;
       status.textContent = requested || (!snapshot.active && run) ? "Recorded run"
         : snapshot.active && panel.dataset.runtime === "stale" ? "Agent connection interrupted · showing recorded activity"
         : snapshot.active ? "Following the current run." : "Ready for the next run.";
@@ -227,15 +225,16 @@
     get("dashboard-empty").hidden = events.length > 0;
   }
 
-  function showLearning(summary) {
+  function showLearning(summary, runtime) {
     get("learning").hidden = !summary;
     if (!summary) return;
     const mode = get("learning-mode");
-    mode.textContent = !settings.enabled ? "Next run · graph off" :
-      "Next run · " + (config.advisor ? "advisor " + config.advisor.model : "advisor off");
+    mode.textContent = settings.paused ? "Next run · learning paused" :
+      settings.enabled ? "Next run · custom tests" : "Next run · automatic tests";
+    if (runtime) mode.textContent = runtime;
     const counts = [
-      [summary.available, "Verified lessons", summary.shared + " shared"],
-      [summary.excluded, "Excluded", "Rejected or archived"],
+      [summary.available, "Verified lessons", summary.shared + " shared · " + summary.excluded + " excluded"],
+      [summary.reports ?? 0, "Past reports", "From this project"],
       [summary.first_pass, "First pass", "Of " + summary.completed + " verified tasks"],
       [summary.repaired, "After repair", "Verified tasks"],
     ];
@@ -249,7 +248,7 @@
   function showPath(recorded, task) {
     const path = get("learning-path");
     const stages = [
-      ["Recalled", ["retrieval"]], ["Failed checks", ["check_failed"]], ["Repairs", ["repair"]],
+      ["Recalled", ["retrieval"]], ["G1 blocks", ["glyph"]], ["Failed checks", ["check_failed"]], ["Repairs", ["repair"]],
       ["Advisor", ["advisor"]], ["Passed checks", ["check_passed"]], ["Verified", ["lesson"]], ["Paused", ["paused"]],
     ];
     const activity = recorded.filter(item => task && item.task === task);
@@ -268,8 +267,9 @@
       links.push(button);
     }
     path.replaceChildren(element("span", "", links.length ? "Task so far" :
-      !settings ? "" : !settings.enabled ? "Enable graph mode and approve checks in Settings to learn from verified work." :
-      "A lesson is saved when the Tester’s assignment passes every approved check."), ...links);
+      !settings ? "" : settings.paused ? "Learning is paused for the next run. Turn it back on in Settings." :
+      !settings.enabled ? "SPIRAL saves a lesson after the tester passes a check on the current files." :
+      "SPIRAL saves a lesson when all your tests pass."), ...links);
   }
 
   function renderGraph() {
@@ -369,37 +369,15 @@
   }
 
   get("dashboard-settings-open").addEventListener("click", () => {
-    if (!settings) return;
-    get("dashboard-enabled").checked = settings.enabled;
-    get("dashboard-launcher").checked = settings.launcher_required;
-    get("dashboard-checks").value = JSON.stringify(settings.checks, null, 2);
-    get("dashboard-inputs").value = (settings.inputs || []).join("\n");
-    get("dashboard-sdk").value = settings.vulkan_sdk ?? "";
-    get("dashboard-model").value = settings.tokenizer_model;
-    get("dashboard-tokenizer").value = settings.tokenizer_path;
-    get("dashboard-settings-error").textContent = "";
-    get("dashboard-settings-dialog").showModal();
+    window.openLearningSettings(folder, settings);
   });
-
-  get("dashboard-settings-form").addEventListener("submit", async event => {
-    event.preventDefault();
-    try {
-      const checks = JSON.parse(get("dashboard-checks").value || "[]");
-      if (!Array.isArray(checks)) throw new Error("Enter a JSON array of approved checks.");
-      await invoke("dashboard_settings", { folder, settings: {
-        enabled: get("dashboard-enabled").checked,
-        launcher_required: get("dashboard-launcher").checked,
-        checks,
-        inputs: get("dashboard-inputs").value.split("\n").map(path => path.trim()).filter(Boolean),
-        vulkan_sdk: get("dashboard-sdk").value.trim() || null,
-        tokenizer_model: get("dashboard-model").value.trim(),
-        tokenizer_path: get("dashboard-tokenizer").value.trim(),
-      } });
-      get("dashboard-settings-dialog").close();
-      void refresh(true);
-    } catch (error) {
-      get("dashboard-settings-error").textContent = String(error);
-    }
+  window.addEventListener("spiral-settings-saved", () => void refresh(true));
+  window.addEventListener("spiral-memory-cleared", () => {
+    requested = null;
+    following = true;
+    updateReplay([]);
+    reset();
+    void refresh(true);
   });
 
   get("dashboard-review-open").addEventListener("click", () => {

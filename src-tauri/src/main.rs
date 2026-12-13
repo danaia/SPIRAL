@@ -44,6 +44,8 @@ struct Run {
     profiles: Vec<profiles::Profile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     graph: Option<glyphchain::RunConfig>,
+    #[serde(default)]
+    learning_paused: bool,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +54,8 @@ struct Request {
     selections: [ModelChoice; 3],
     #[serde(default)]
     advisor: Option<ModelChoice>,
+    #[serde(default)]
+    guidance_off: bool,
     folder: String,
     brief: String,
     #[serde(default)]
@@ -570,7 +574,7 @@ async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) 
             })
             .await
             .unwrap_or_default()
-        } else if mail.sender == "user" {
+        } else if !run.learning_paused && mail.sender == "user" {
             let lessons = knowledge::recall(root, &run.folder, &mail.message);
             if lessons.is_empty() {
                 lessons
@@ -1029,6 +1033,9 @@ async fn setup(
     let pi = directory.join("pi");
     private_dir(&pi.join("extensions"))?;
     private_dir(&directory.join("mail"))?;
+    if run.learning_paused {
+        fs::write(directory.join("learning-paused"), []).map_err(err)?;
+    }
     let blender_bridge = if run.blender_mcp {
         blender::check_connection()?;
         fs::write(
@@ -1106,13 +1113,18 @@ async fn setup(
             &directory.join("check-config.json"),
             &json!({
                 "ids": graph.check_ids(),
+                "automatic": graph.automatic(),
                 "launcher_required": graph.launcher_required()
             }),
         )?;
     }
-    if let Err(error) =
-        memory::prepare_mode(root, &directory, &run.folder, brief, run.graph.is_none())
-    {
+    if let Err(error) = memory::prepare_mode(
+        root,
+        &directory,
+        &run.folder,
+        brief,
+        !run.learning_paused && run.graph.is_none(),
+    ) {
         eprintln!("Project recall unavailable: {error}");
     }
     let shell = directory.join("pane-shell");
@@ -1321,6 +1333,71 @@ async fn download_profile_pack_prompt(window: tauri::WebviewWindow) -> Result<bo
     Ok(true)
 }
 
+async fn ensure_repository(folder: &Path) -> Result<()> {
+    let git = |args: &[&str]| {
+        let mut command = runtime_command("git");
+        command
+            .current_dir(folder)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env("LC_ALL", "C")
+            .args(args);
+        command
+    };
+    let status = git(&["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .await
+        .map_err(err)?;
+    if status.status.success() && status.stdout.starts_with(b"true") {
+        return Ok(());
+    }
+    if !String::from_utf8_lossy(&status.stderr).contains("not a git repository")
+        || folder
+            .ancestors()
+            .any(|dir| dir.join(".git").try_exists().unwrap_or(true))
+    {
+        return Err(format!(
+            "Choose a working project folder. Git could not open it. {}",
+            String::from_utf8_lossy(&status.stderr)
+        ));
+    }
+    let init = git(&["init", "--quiet"]).output().await.map_err(err)?;
+    if !init.status.success() {
+        return Err(format!(
+            "Could not start Git in this folder. {}",
+            String::from_utf8_lossy(&init.stderr)
+        ));
+    }
+    Ok(())
+}
+
+fn automatic_advisor(models: Vec<String>) -> Option<ModelChoice> {
+    // Use an available full-size ChatGPT model. Never opt into metered API calls.
+    let model = models
+        .iter()
+        .filter(|m| {
+            m.starts_with("gpt-")
+                && !["mini", "nano", "spark", "lite"]
+                    .iter()
+                    .any(|part| m.contains(part))
+        })
+        .max_by_key(|m| {
+            let version = m.trim_start_matches("gpt-").split('-').next().unwrap_or("");
+            (
+                version
+                    .split('.')
+                    .map(|v| v.parse::<u32>().unwrap_or(0))
+                    .collect::<Vec<_>>(),
+                m.contains("codex"),
+            )
+        })
+        .or_else(|| models.first())?;
+    Some(ModelChoice {
+        provider: Provider::Chatgpt,
+        model: model.clone(),
+    })
+}
+
 #[tauri::command]
 async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
     if request
@@ -1386,15 +1463,24 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         blender_mcp: request.blender_mcp,
         image_inputs: Some(image_inputs),
         profiles: Vec::new(),
+        learning_paused: false,
         graph: None,
     };
-    run.graph = glyphchain::snapshot(&app.root, &run.folder)?;
+    (run.learning_paused, run.graph) = glyphchain::run_settings(&app.root, &run.folder)?;
     if let Some(graph) = &mut run.graph {
-        graph.advisor = request.advisor;
+        graph.advisor = if request.guidance_off {
+            None
+        } else {
+            request.advisor
+        };
+        let automatic = graph.advisor.is_none() && !request.guidance_off;
+        if automatic {
+            graph.advisor = automatic_advisor(chatgpt::models(&app.root).await.unwrap_or_default());
+        }
         if let Some(advisor) = graph.advisor() {
             match advisor.provider {
                 Provider::Chatgpt => {
-                    if !chatgpt::models(&app.root).await?.contains(&advisor.model) {
+                    if !automatic && !chatgpt::models(&app.root).await?.contains(&advisor.model) {
                         return Err("Sign in with ChatGPT in Models or turn off guidance.".into());
                     }
                 }
@@ -1427,6 +1513,7 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
             }
         }
     }
+    ensure_repository(&run.folder).await?;
     run.profiles = profiles::snapshot(&app.root, &app.root.join(&run.id), &request.profile_ids)?;
     let result = async {
         setup(
@@ -1441,7 +1528,7 @@ async fn start(app: tauri::State<'_, App>, request: Request) -> Result<()> {
         app.enqueue_user(&run, "orchestrator".into(), request.brief, request.images)?;
         save(&app.root.join("active.json"), &run)?;
         let _ = glyphchain::track_run(&app.root, &run);
-        if run.graph.is_some() {
+        if !run.learning_paused {
             let (root, folder) = (app.root.clone(), run.folder.clone());
             tauri::async_runtime::spawn_blocking(move || {
                 if let Err(error) = glyphchain::import_history(&root, &folder) {
@@ -1722,17 +1809,43 @@ async fn dashboard_snapshot(
     let Some(project) = dashboard_project(&app, &folder)? else {
         return Ok(None);
     };
-    let active = app
-        .active()?
-        .filter(|run| run.folder == project)
-        .map(|run| run.id);
+    let current = app.active()?.filter(|run| run.folder == project);
+    let runtime = current.as_ref().map(|run| match &run.graph {
+        Some(graph) => graph.status(run),
+        None if run.learning_paused => "Learning paused".into(),
+        None => "Previous run settings · start a new run for automatic tests".into(),
+    });
+    let active = current.map(|run| run.id);
     let root = app.root.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        glyphchain::dashboard(&root, &project, active, selected, after)
+        glyphchain::dashboard(&root, &project, active, selected, after).map(|mut view| {
+            view.runtime = runtime;
+            view
+        })
     })
     .await
     .map_err(err)?
     .map(Some)
+}
+
+#[tauri::command]
+async fn clear_all_memory(app: tauri::State<'_, App>, confirmation: String) -> Result<()> {
+    let _guard = app.gate.lock().await;
+    validate_reset(&app, &confirmation)?;
+    let root = app.root.clone();
+    tauri::async_runtime::spawn_blocking(move || glyphchain::clear_memory(&root))
+        .await
+        .map_err(err)?
+}
+
+fn validate_reset(app: &App, confirmation: &str) -> Result<()> {
+    if confirmation != "CLEAR" {
+        return Err("Type CLEAR to confirm.".into());
+    }
+    if app.active()?.is_some() || !app.verification_jobs.lock().map_err(err)?.is_empty() {
+        return Err("Stop the active run and wait for checks and guidance to finish first.".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1877,6 +1990,18 @@ async fn stop(app: tauri::State<'_, App>) -> Result<()> {
         if let Err(error) = herdr(&run.id, &["server", "stop"]).await {
             if !error.contains("not running") && !error.contains("no server") {
                 return Err(error);
+            }
+        }
+        if !run.learning_paused {
+            let (root, folder) = (app.root.clone(), run.folder.clone());
+            if let Err(error) = tauri::async_runtime::spawn_blocking(move || {
+                glyphchain::import_history(&root, &folder)
+            })
+            .await
+            .map_err(err)
+            .and_then(|result| result)
+            {
+                eprintln!("Could not update project reports: {error}");
             }
         }
         fs::remove_file(app.root.join("active.json")).map_err(err)?;
@@ -2181,6 +2306,9 @@ fn main() {
             knowledge_activity,
             dashboard_snapshot,
             dashboard_settings,
+            clear_all_memory,
+            glyphchain::global::global_learning,
+            glyphchain::global::summarize_learning,
             dashboard_review,
             code_workspace::open_code_project,
             code_workspace::list_code_directory,
@@ -2354,6 +2482,63 @@ mod tests {
     }
 
     #[test]
+    fn startup_uses_available_guidance_and_reuses_git() -> Result<()> {
+        assert!(automatic_advisor(vec![]).is_none());
+        assert_eq!(
+            automatic_advisor(vec![
+                "gpt-5.9".into(),
+                "gpt-5.10".into(),
+                "gpt-6-mini".into()
+            ])
+            .unwrap()
+            .model,
+            "gpt-5.10"
+        );
+        tauri::async_runtime::block_on(async {
+            let temp = tempfile::tempdir().map_err(err)?;
+            let root = temp.path().canonicalize().map_err(err)?;
+            fs::write(root.join("main.js"), "source").map_err(err)?;
+            ensure_repository(&root).await?;
+            assert!(root.join(".git/HEAD").exists());
+            assert!(!root.join(".git/index").exists());
+            let child = root.join("child");
+            fs::create_dir(&child).map_err(err)?;
+            ensure_repository(&child).await?;
+            ensure_repository(&root).await?;
+            assert!(!child.join(".git").exists());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn reset_requires_confirmation_and_idle_agents() -> Result<()> {
+        let root = tempfile::tempdir().map_err(err)?;
+        let app = App {
+            root: root.path().to_owned(),
+            gate: Mutex::new(()),
+            delivery_error: Mutex::new(None),
+            openai: Mutex::new(None),
+            verification_jobs: Default::default(),
+            dictation: Default::default(),
+        };
+        assert!(validate_reset(&app, "").is_err());
+        validate_reset(&app, "CLEAR")?;
+        app.verification_jobs.lock().unwrap().insert("job".into());
+        assert!(validate_reset(&app, "CLEAR").is_err());
+        app.verification_jobs.lock().unwrap().clear();
+        fs::write(
+            app.root.join("active.json"),
+            r#"{"id":"spiral-test","folder":"/web","panes":["1","2","3"]}"#,
+        )
+        .map_err(err)?;
+        assert!(app.active()?.is_some());
+        assert!(validate_reset(&app, "CLEAR").is_err());
+        Ok(())
+    }
+
+    include!("daylist_test.rs");
+
+    #[test]
     #[ignore = "uses the configured Qwen server and temporary Git projects for both profiles"]
     fn live_glyphchain_verification() -> Result<()> {
         tauri::async_runtime::block_on(async {
@@ -2422,6 +2607,7 @@ mod tests {
                     blender_mcp: false,
                     image_inputs: Some([false; 3]),
                     profiles: Vec::new(),
+                    learning_paused: false,
                     graph: glyphchain::snapshot(&root, &folder)?,
                 };
                 run.profiles = profiles::snapshot(&root, &root.join(&run.id), &[profile.into()])?;
@@ -2512,6 +2698,7 @@ mod tests {
                 blender_mcp: false,
                 image_inputs: Some([false; 3]),
                 profiles: Vec::new(),
+                learning_paused: false,
                 graph: None,
             };
             let began = time::Instant::now();

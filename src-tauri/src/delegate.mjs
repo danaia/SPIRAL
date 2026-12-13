@@ -73,9 +73,66 @@ export default function register(pi) {
     };
   });
 
-  let configuredChecks;
-  try { configuredChecks = JSON.parse(readFileSync(join(folder, "..", "check-config.json"), "utf8")).ids; } catch {}
-  const reviewing = sender === "tester" && configuredChecks?.length;
+  let config;
+  try { config = JSON.parse(readFileSync(join(folder, "..", "check-config.json"), "utf8")); } catch {}
+  const configuredChecks = config?.ids;
+  const automatic = sender === "tester" && config?.automatic;
+  const reviewing = sender === "tester" && (automatic || configuredChecks?.length);
+  const assignmentId = () => JSON.parse(readFileSync(join(folder, "verification-assignment.json"), "utf8"));
+  const checks = new Map();
+  const pending = new Map();
+  let lastAssignment;
+  let captureError = "";
+  if (automatic) {
+    // Observe actual Pi tool calls. Never replay a shell command supplied by an agent.
+    const commandPattern = /^(?:npm (?:test|run (?:test|build|check|lint))|(?:yarn|pnpm|bun) (?:run )?(?:test|build|check|lint)|cargo (?:test|check|build|clippy)|swift (?:test|build)|go test|dotnet test|make (?:check|test)|(?:npx )?(?:playwright test|vitest run|jest)|pytest|python(?:3)? -m (?:unittest|pytest)|(?:node|python3?|bash|sh) (?:[\w.\/-]+\/)?(?:test|verify|check|smoke)[\w.-]*\.(?:[cm]?js|py|sh))(?=\s|$)/;
+    async function capture(assignment, observation) {
+      const path = join(folder, "..", "checks", randomUUID());
+      writeFileSync(path + ".tmp", JSON.stringify({ assignment, check_id: "tester", observation }), { mode: 0o600 });
+      renameSync(path + ".tmp", path + ".request");
+      const start = Date.now();
+      while (Date.now() - start < 30000) {
+        try {
+          const result = JSON.parse(readFileSync(path + ".response", "utf8"));
+          if (result.Err) throw new Error(result.Err);
+          return result.Ok;
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+      throw new Error("SPIRAL did not finish checking project files.");
+    }
+    pi.on("tool_call", async event => {
+      const command = event.toolName === "bash" ? (event.input?.command || "").trim() :
+        liveBlender && event.toolName === "blender_scene_info" ? "blender_scene_info" : "";
+      if (event.toolName === "bash" ? !commandPattern.test(command) || /[;&|\n`$<>]/.test(command) : !command) return;
+      try {
+        const assignment = assignmentId();
+        if (assignment !== lastAssignment) {
+          checks.clear();
+          lastAssignment = assignment;
+        }
+        checks.set(command,false);
+        const before = await capture(assignment);
+        pending.set(event.toolCallId, {assignment,command,before,start:Date.now()});
+      } catch (error) { captureError = String(error); }
+    });
+    pi.on("tool_result", async event => {
+      const call = pending.get(event.toolCallId);
+      if (!call) return;
+      pending.delete(event.toolCallId);
+      try {
+        const text = event.content.filter(item=>item.type==="text").map(item=>item.text).join(" ");
+        await capture(call.assignment, {before:call.before, passed:event.isError === false,
+          elapsed_ms:Date.now()-call.start, output:call.command.slice(0,140)+" "+text.slice(-480)});
+        if (lastAssignment === call.assignment) {
+          checks.set(call.command, true);
+          captureError = "";
+        }
+      } catch (error) { captureError = String(error); }
+    });
+  }
   pi.registerTool({
     name: "delegate",
     label: "Delegate",
@@ -138,7 +195,10 @@ export default function register(pi) {
         if (liveBlender && !inspectedBlender) {
           throw new Error("Inspect the live Blender scene using blender_scene_info before reporting verification.");
         }
-        const verified_assignment = JSON.parse(readFileSync(join(folder, "verification-assignment.json"), "utf8"));
+        const verified_assignment = assignmentId();
+        if (automatic && (lastAssignment !== verified_assignment || !checks.size || pending.size || [...checks.values()].includes(false))) {
+          throw new Error("Run a passing test directly in bash first, without pipes or chained commands. Retry failed commands after fixing them. If blocked, tell the orchestrator. " + captureError);
+        }
         return queue(folder, { sender, recipient: "orchestrator", message, verified_assignment });
       },
     });
