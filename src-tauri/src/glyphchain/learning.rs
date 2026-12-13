@@ -372,17 +372,34 @@ pub(crate) async fn refine(
         );
         Ok(false)
     };
+    let read = |id: &str| -> Result<Mail> {
+        serde_json::from_slice(&fs::read(queue.join(format!("{id}.sent"))).map_err(err)?)
+            .map_err(err)
+    };
+    if valid_id(assignment) && assignment == current && assignment == task {
+        let request = read(assignment)?;
+        if request.sender == "user" && request.recipient == "tester" {
+            // This is a new request forwarded by Tester. It has no failed
+            // approach and must not consume a repair or reuse old evidence.
+            mail.verified_assignment = None;
+            mail.message = format!("New follow-up from the user: {}\nTester note: {}\nHand the result to Tester for fresh checks.", request.message,mail.message);
+            return Ok(true);
+        }
+    }
+    if valid_id(assignment) && !task.is_empty() && assignment < task.as_str() {
+        // A delayed result for an older task cannot pause the newer task.
+        fs::rename(path, path.with_extension("superseded")).map_err(err)?;
+        return Ok(false);
+    }
     if !valid_id(assignment)
         || current != assignment
         || task.is_empty()
         || task_before(queue, Some(assignment)).as_deref() != Some(&task)
     {
-        return pause("The assignment changed or was not linked.");
+        return pause(
+            "Tester has no current Builder handoff. Send the request to Orchestrator or Builder.",
+        );
     }
-    let read = |id: &str| -> Result<Mail> {
-        serde_json::from_slice(&fs::read(queue.join(format!("{id}.sent"))).map_err(err)?)
-            .map_err(err)
-    };
     let approach = read(assignment)?;
     if approach.sender != "builder" || approach.recipient != "tester" {
         return pause("Missing builder handoff.");
@@ -517,6 +534,66 @@ mod tests {
         }
         assert!(finding(&conn, &run, "b", &empty)?.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn tester_followup_starts_new_work_without_reusing_or_pausing_old_work() -> Result<()> {
+        use tokio::sync::Mutex;
+        tauri::async_runtime::block_on(async {
+            let tmp = tempfile::tempdir().map_err(err)?;
+            let root = tmp.path();
+            let run = fixture(root)?;
+            let app = App {
+                root: root.into(),
+                gate: Mutex::new(()),
+                delivery_error: Mutex::new(None),
+                openai: Mutex::new(None),
+                verification_jobs: Default::default(),
+                dictation: crate::dictation::Dictation::default(),
+            };
+            let directory = root.join(&run.id);
+            let queue = directory.join("mail");
+            fs::create_dir_all(&queue).map_err(err)?;
+            for (id, from, to, text) in [
+                ("100", "user", "orchestrator", "create a website"),
+                ("200", "builder", "tester", "check index"),
+                ("300", "user", "tester", "start a server and open the HTML"),
+            ] {
+                crate::save(
+                    &queue.join(format!("{id}.sent")),
+                    &json!({"sender":from,"recipient":to,"message":text}),
+                )?;
+            }
+            crate::save(&queue.join("verification-assignment.json"), &"300")?;
+            let path = queue.join("400.json");
+            for (id, expected) in [("200", false), ("300", true)] {
+                let data = json!({"sender":"tester","recipient":"builder","message":"update launcher","repair_assignment":id});
+                crate::save(&path, &data)?;
+                let mut mail: Mail = serde_json::from_value(data.clone()).map_err(err)?;
+                assert_eq!(refine(&app, &run, &path, &mut mail, &data).await?, expected);
+                assert!(!directory.join("paused.json").exists());
+                if expected {
+                    assert!(mail.message.contains("start a server and open the HTML"));
+                    assert!(mail.verified_assignment.is_none());
+                } else {
+                    assert!(path.with_extension("superseded").exists());
+                }
+            }
+            assert!(!verified(root, &run, "300")?);
+            assert_eq!(
+                db(root)?
+                    .query_row("SELECT COUNT(*) FROM attempts", [], |r| r.get::<_, i64>(0))
+                    .map_err(err)?,
+                0
+            );
+            assert!(crate::verified_completion(&queue)?.is_none());
+            crate::save(
+                &queue.join("500.sent"),
+                &json!({"sender":"builder","recipient":"tester","message":"check new launcher"}),
+            )?;
+            assert_eq!(task_before(&queue, Some("500")).as_deref(), Some("300"));
+            Ok(())
+        })
     }
 
     #[test]

@@ -308,7 +308,10 @@ function controls() {
   for (const id of ["open-models", "prompt", "attach-images", "launch-project"]) get(id).disabled = busy;
   renderDictationControls(busy);
   for (const id of ["stop", "attach"]) get(id).disabled = busy || !active;
-  get("prompt-label").textContent = active ? `Message to ${tabs[role].textContent}` : "Task";
+  get("prompt-label").textContent = active ? "Follow-up to" : "Task";
+  get("followup-recipient").hidden = !active;
+  get("followup-recipient").disabled = busy || !active;
+  if (!active) get("followup-recipient").value = "orchestrator";
   get("prompt").placeholder = active ? "Write a follow-up…" : "Describe the task for the agents…";
   get("submit-prompt").textContent = active ? "Queue message" : "Start run";
   for (const button of get("attachment-list").querySelectorAll("button")) button.disabled = busy;
@@ -667,12 +670,11 @@ get("setup").addEventListener("submit", event => {
     return;
   }
 
-  const target = role;
+  const recipient = get("followup-recipient").value;
   action(async () => {
     const images = await readUploads();
     if (active) {
-      const recipient = roles[target];
-      const roleName = tabs[target].textContent;
+      const roleName = tabs[roles.indexOf(recipient)].textContent;
       await invoke("queue", { recipient, message, images });
       notice(`Message queued for ${roleName}.`);
     } else {

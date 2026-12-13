@@ -57,13 +57,16 @@ export default function register(pi) {
   }
 
   let images = [];
+  let directRequest;
   pi.on("input", (event, ctx) => {
     images = [];
+    directRequest = undefined;
     const id = /^\[SPIRAL (\d+-[0-9a-f-]{36}) from (?:user|orchestrator|builder|tester)\]\n/.exec(event.text)?.[1];
     if (!id) return;
     for (const status of ["submitting", "sent"]) {
       try {
         const mail = JSON.parse(readFileSync(join(folder, `${id}.${status}`), "utf8"));
+        if (sender === "tester" && mail.sender === "user" && mail.recipient === "tester") directRequest = id;
         images = (mail.images ?? []).slice(0, 4).filter(image =>
           /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(image.id)
           && ["image/png", "image/jpeg", "image/webp"].includes(image.mime_type)
@@ -129,7 +132,7 @@ export default function register(pi) {
     pi.on("tool_call", async event => {
       const command = event.toolName === "bash" ? observedTest(event.input?.command || "", config.project) :
         liveBlender && event.toolName === "blender_scene_info" ? "blender_scene_info" : "";
-      if (!command) return;
+      if (!command || directRequest) return;
       try {
         const assignment = assignmentId();
         if (assignment !== lastAssignment) {
@@ -173,7 +176,7 @@ export default function register(pi) {
     }),
     async execute(_id, { recipient, message, gap }) {
       if (reviewing && recipient === "builder") {
-        const repair_assignment = JSON.parse(readFileSync(join(folder, "verification-assignment.json"), "utf8"));
+        const repair_assignment = directRequest ?? assignmentId();
         return queue(folder, {sender, recipient, message, images, gap, repair_assignment});
       }
       if (liveBlender && sender === "builder" && recipient === "tester" && !editedBlender) {
@@ -193,7 +196,8 @@ export default function register(pi) {
         description: "Ask SPIRAL to execute an approved project check and capture its exit status and source fingerprint.",
         parameters: Type.Object({ check_id: Type.Union(configuredChecks.map(id => Type.Literal(id))) }),
         async execute(_id, { check_id }, signal) {
-          const assignment = JSON.parse(readFileSync(join(folder, "verification-assignment.json"), "utf8"));
+          if (directRequest) throw new Error("Delegate this new request to Builder before running approved checks.");
+          const assignment = assignmentId();
           const file = join(checkDirectory, randomUUID());
           writeFileSync(file + ".tmp", JSON.stringify({ assignment, check_id }), { mode: 0o600 });
           renameSync(file + ".tmp", file + ".request");
@@ -220,6 +224,7 @@ export default function register(pi) {
         if (liveBlender && !inspectedBlender) {
           throw new Error("Inspect the live Blender scene using blender_scene_info before reporting verification.");
         }
+        if (reviewing && directRequest) throw new Error("This is a new request. Delegate it to Builder for a fresh handoff before reporting verification.");
         const verified_assignment = assignmentId();
         if (automatic && (lastAssignment !== verified_assignment || !checks.size || pending.size || [...checks.values()].includes(false))) {
           throw new Error("Verification blocked. Run exactly node verify.mjs (if present) or npm run build in the project working directory. No pipes or chaining. Retry every failed check, or delegate the failure to builder. Missing or failed: " + [...checks].filter(([,ok])=>!ok).map(([cmd])=>cmd).join(", ") + "  " + captureError);

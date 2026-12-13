@@ -63,7 +63,14 @@
         Work in live Blender
       </label>
       <div class="prompt-field">
-        <label for="prompt" id="prompt-label">Task</label>
+        <div class="prompt-heading">
+          <label for="prompt" id="prompt-label">Task</label>
+          <select id="followup-recipient" aria-label="Send follow-up to" hidden>
+            <option value="orchestrator">Orchestrator</option>
+            <option value="builder">Builder</option>
+            <option value="tester">Tester</option>
+          </select>
+        </div>
         <div class="prompt-editor">
           <textarea id="prompt" placeholder="Describe the task for the agents…" required maxlength="12000"></textarea>
           <div id="prompt-skeleton" aria-hidden="true" hidden>

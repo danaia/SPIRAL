@@ -69,4 +69,12 @@ test("blocked, failed, successful and stale reports through Pi callbacks", async
   assert.equal((await report()).terminate,true);
   writeFileSync(marker,'"two"');
   await assert.rejects(report,/blocked/);
+  const id = "300-12345678-1234-1234-1234-123456789abc";
+  writeFileSync(join(mail,id+".sent"),JSON.stringify({sender:"user",recipient:"tester"}));
+  await invoke("input",{text:"[SPIRAL "+id+" from user]\nUpdate launcher"});
+  await assert.rejects(report,/fresh handoff/);
+  await tools.delegate.execute("",{recipient:"builder",message:"Update launcher"});
+  const forwarded = readdirSync(mail).filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(join(mail,f)))).find(m=>m.recipient==="builder");
+  assert.equal(forwarded.repair_assignment,id);
+  assert.equal(forwarded.verified_assignment,undefined);
 });
