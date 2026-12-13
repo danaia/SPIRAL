@@ -162,6 +162,11 @@
             <button id="dashboard-settings-open" type="button" disabled>Settings</button>
           </div>
         </div>
+        <section class="dashboard-panel" id="learning" aria-label="Project learning" hidden>
+          <header><h3>Project learning</h3><span id="learning-mode"></span></header>
+          <div id="learning-stats"></div>
+          <div id="learning-path" aria-label="Task history through the selected event"></div>
+        </section>
         <div class="dashboard-views">
           <section class="dashboard-panel" aria-labelledby="dashboard-timeline-title">
             <header><h3 id="dashboard-timeline-title">Activity timeline</h3></header>
@@ -367,10 +372,21 @@
         </div>
       </fieldset>
       <fieldset>
-        <legend>OpenAI</legend>
+        <legend>OpenAI guidance</legend>
+        <div class="provider-actions">
+          <button id="chatgpt-login" type="button">Sign in with ChatGPT</button>
+          <button id="chatgpt-logout" type="button" hidden>Sign out</button>
+          <span class="provider-status" id="chatgpt-status" role="status"></span>
+        </div>
+        <label for="guidance-model">Guidance model</label>
+        <select id="guidance-model" aria-describedby="guidance-note"><option value="">Off · keep repairs with the team</option></select>
+        <p id="guidance-note">Applies to all new runs with graph mode enabled in Dashboard settings. After two failed assignments, the selected provider receives short excerpts from the Builder handoff and both check failures, once per task. Redaction may miss sensitive text. Plan limits or API charges may apply.</p>
+      </fieldset>
+      <fieldset>
+        <legend>OpenAI API key</legend>
         <label>Project API key<input id="openai-key" type="password" autocomplete="off" spellcheck="false"></label>
         <div class="provider-actions">
-          <button id="connect-openai" type="button">Connect OpenAI</button>
+          <button id="connect-openai" type="button">Connect API key</button>
           <span class="provider-status" id="openai-status" role="status"></span>
         </div>
       </fieldset>

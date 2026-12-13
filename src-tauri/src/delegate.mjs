@@ -73,6 +73,9 @@ export default function register(pi) {
     };
   });
 
+  let configuredChecks;
+  try { configuredChecks = JSON.parse(readFileSync(join(folder, "..", "check-config.json"), "utf8")).ids; } catch {}
+  const reviewing = sender === "tester" && configuredChecks?.length;
   pi.registerTool({
     name: "delegate",
     label: "Delegate",
@@ -80,8 +83,17 @@ export default function register(pi) {
     parameters: Type.Object({
       recipient: Type.Union(recipients.map(role => Type.Literal(role))),
       message: Type.String({ minLength: 1, maxLength: 12000 }),
+      ...(reviewing ? { gap: Type.Optional(Type.Object({
+        criterion: Type.String({minLength: 1, maxLength: 160}),
+        observed: Type.String({minLength: 1, maxLength: 180}),
+        expected: Type.String({minLength: 1, maxLength: 180}),
+      }, {description: "Required for a repair without a failed approved check. Cite a requested criterion and a reproducible discrepancy."})) } : {}),
     }),
-    async execute(_id, { recipient, message }) {
+    async execute(_id, { recipient, message, gap }) {
+      if (reviewing && recipient === "builder") {
+        const repair_assignment = JSON.parse(readFileSync(join(folder, "verification-assignment.json"), "utf8"));
+        return queue(folder, {sender, recipient, message, images, gap, repair_assignment});
+      }
       if (liveBlender && sender === "builder" && recipient === "tester" && !editedBlender) {
         throw new Error("Apply the requested edit to the live scene using blender_execute_code before handing it to the tester.");
       }
@@ -91,8 +103,7 @@ export default function register(pi) {
 
   if (sender === "tester") {
     const checkDirectory = join(folder, "..", "checks");
-    let configuredChecks;
-    try { configuredChecks = JSON.parse(readFileSync(join(folder, "..", "check-config.json"), "utf8")).ids; } catch {}
+
     if (configuredChecks?.length) {
       pi.registerTool({
         name: "run_project_check",

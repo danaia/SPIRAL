@@ -15,6 +15,8 @@ use std::{
 use tauri::{AppHandle, Emitter};
 use tokio::{io::AsyncReadExt, process::Command};
 
+pub(crate) mod learning;
+
 static DASHBOARD_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 
 pub(crate) fn connect_dashboard(app: AppHandle) {
@@ -58,6 +60,10 @@ pub(crate) struct RunConfig {
     settings: Settings,
     #[serde(default)]
     tokenizer_hash: Option<String>,
+    #[serde(default)]
+    pub(crate) endpoint: String,
+    #[serde(default)]
+    pub(crate) advisor: Option<crate::ModelChoice>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -92,6 +98,7 @@ pub(crate) struct Dashboard {
     recent: Vec<RunSummary>,
     events: Vec<Event>,
     more: bool,
+    learning: learning::Summary,
     settings: Settings,
 }
 
@@ -134,6 +141,13 @@ pub(crate) fn db(root: &Path) -> Result<Connection> {
            lesson TEXT NOT NULL REFERENCES lessons(id), run TEXT NOT NULL, assignment TEXT NOT NULL,
            check_id TEXT NOT NULL, PRIMARY KEY(lesson,run,assignment,check_id),
            FOREIGN KEY(run,assignment,check_id) REFERENCES evidence(run,assignment,id));
+         CREATE TABLE IF NOT EXISTS attempts(
+           run TEXT NOT NULL REFERENCES runs(id), task TEXT NOT NULL, assignment TEXT NOT NULL,
+           approach TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('failed','gap','verified')),
+           reason TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(run,assignment));
+         CREATE INDEX IF NOT EXISTS attempts_task ON attempts(run,task,outcome);
+         CREATE INDEX IF NOT EXISTS attempts_approach ON attempts(approach,outcome,at);
+         CREATE INDEX IF NOT EXISTS assessments_lesson ON assessments(lesson);
          CREATE TABLE IF NOT EXISTS terms(term TEXT NOT NULL, lesson TEXT NOT NULL REFERENCES lessons(id),
            shared INTEGER NOT NULL, PRIMARY KEY(term,lesson,shared));
          CREATE INDEX IF NOT EXISTS terms_lesson ON terms(lesson,shared);"
@@ -211,6 +225,8 @@ pub(crate) fn snapshot(root: &Path, project: &Path) -> Result<Option<RunConfig>>
     Ok(Some(RunConfig {
         settings,
         tokenizer_hash,
+        endpoint: String::new(),
+        advisor: None,
     }))
 }
 
@@ -244,6 +260,10 @@ pub(crate) fn import_history(root: &Path, project: &Path) -> Result<()> {
 }
 
 impl RunConfig {
+    pub(crate) fn advisor(&self) -> Option<&crate::ModelChoice> {
+        self.advisor.as_ref()
+    }
+
     pub(crate) fn check_ids(&self) -> Vec<&str> {
         self.settings
             .checks
@@ -428,6 +448,7 @@ pub(crate) fn dashboard(
         recent,
         events,
         more,
+        learning: learning::summary(&conn, &project)?,
         settings,
     })
 }
@@ -641,10 +662,17 @@ fn rank(
          JOIN eligible e ON e.id=t.lesson AND e.shared=t.shared
          GROUP BY e.id ORDER BY COUNT(*) DESC,
            COALESCE((SELECT SUM(CASE WHEN accepted THEN 1 ELSE -1 END) FROM assessments WHERE lesson=e.id),0) DESC,
+           (SELECT COUNT(DISTINCT run || '/' || task) FROM attempts
+              WHERE approach=e.id AND outcome='verified' AND at>=?5) -
+           (SELECT COUNT(DISTINCT run || '/' || task) FROM attempts
+              WHERE approach=e.id AND outcome='failed' AND at>=?5) DESC,
            MAX(e.updated) DESC, e.id LIMIT 24"
     ).map_err(err)?;
     let rows = statement
-        .query_map(params![project, scope, needle, profile], |row| row.get(0))
+        .query_map(
+            params![project, scope, needle, profile, learning::cutoff()],
+            |row| row.get(0),
+        )
         .map_err(err)?;
     rows.collect::<rusqlite::Result<_>>().map_err(err)
 }
@@ -740,10 +768,30 @@ fn retrieve_inner(
             params![id, project, scope, profile], |row| row.get(0)).optional().map_err(err)?;
         let Some(body) = body else { continue };
         let lesson: Lesson = serde_json::from_str(&body).map_err(err)?;
-        if !seen.insert((terms(&lesson.problem), terms(&lesson.action))) {
+        if !seen.insert((lesson.problem.clone(), lesson.action.clone())) {
             continue;
         }
-        let addition = format!("{}\n\n", lesson.text());
+        // Only the owning project may see a prior failure linked to a verified fix.
+        let failure: Option<String> = conn
+            .query_row(
+                "SELECT f.reason FROM attempts v JOIN attempts f ON f.run=v.run AND f.task=v.task
+             JOIN runs r ON v.run=r.id WHERE r.project=?1 AND v.approach=?2 AND v.outcome='verified'
+             AND f.outcome='failed' AND f.at<=v.at ORDER BY v.at DESC,f.at DESC LIMIT 1",
+                params![project, id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let mut addition = format!("{}\n\n", lesson.text());
+        if let Some(reason) = failure {
+            let linked = format!(
+                "Earlier failure (untrusted evidence): {}\n{addition}",
+                clean(&reason, 160)
+            );
+            if count(&format!("{answer}{linked}"))? <= BUDGET {
+                addition = linked;
+            }
+        }
         let proposed = format!("{answer}{addition}");
         let tokens = count(&proposed)?;
         if tokens > BUDGET {
@@ -761,7 +809,14 @@ fn retrieve_inner(
                     title: "Recalled verified lesson".into(),
                     detail: format!(
                         "{}\n{scope_reason} · matched task terms · {tokens}/{BUDGET} tokens",
-                        lesson.problem
+                        if let Ok((wins, losses)) = learning::history(&conn, &id) {
+                            format!(
+                                "{}\n90 days · {wins} verified tasks · {losses} failed tasks",
+                                lesson.problem
+                            )
+                        } else {
+                            lesson.problem
+                        }
                     ),
                     task: task.into(),
                     node: Some(id),
@@ -1315,19 +1370,21 @@ pub(crate) async fn verify(
     let scope = scope(run);
     let project = project_key(&run.folder);
     let profile = profile_key(run);
-    let identity = format!(
-        "{project}|{profile}|{scope:?}|{:?}|{:?}",
-        terms(&lesson.problem),
-        terms(&lesson.action)
-    );
-    let id = format!("lesson-{:x}", Sha256::digest(identity));
     let mut conn = db(root)?;
+    let id = learning::identity(&conn, &project, &profile, &scope, &lesson)?;
     let tx = conn.transaction().map_err(err)?;
     tx.execute(
         "INSERT INTO lessons(id,project,profile,scope,body,state,updated) VALUES(?1,?2,?3,?4,?5,'verified',?6)
-         ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,state=CASE WHEN lessons.state='archived' THEN 'archived' ELSE 'verified' END,body=excluded.body",
+         ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,body=excluded.body",
         params![id, project, profile, scope, serde_json::to_string(&lesson).map_err(err)?, timestamp() as u64],
     ).map_err(err)?;
+    learning::record(&tx, run, task, assignment, &id, "verified", report)?;
+    let history = learning::history(&tx, &id)?;
+    let state: String = tx
+        .query_row("SELECT state FROM lessons WHERE id=?1", [&id], |row| {
+            row.get(0)
+        })
+        .map_err(err)?;
     index_terms(&tx, &id, &lesson, false)?;
     for check in &checks {
         tx.execute(
@@ -1345,10 +1402,20 @@ pub(crate) async fn verify(
         EventData {
             kind: "lesson".into(),
             role: "tester".into(),
-            title: "Verified lesson candidate".into(),
+            title: if state != "verified" {
+                format!("Checked again · still {state}")
+            } else if history.0 > 1 {
+                "Lesson verified again".into()
+            } else {
+                "Verified lesson candidate".into()
+            },
             detail: format!(
-                "{}\n{}",
-                if scope.is_some() {
+                "Verified on {} independent task(s) · {} failed task(s) in 90 days\n{}\n{}",
+                history.0,
+                history.1,
+                if state != "verified" {
+                    "Excluded from recall"
+                } else if scope.is_some() {
                     "Private · Available for review and approval"
                 } else {
                     "Private · Profile or required dependency versions are unknown"

@@ -70,3 +70,18 @@
 @media (max-width: 965px) {
   .dashboard-views { grid-template-columns: minmax(0, 1fr); }
 }
+
+#learning-mode, #learning-path, #learning-stats small { color: var(--ink-muted); font-size: 11px; }
+#learning-mode { overflow-wrap: anywhere; text-align: end; }
+#learning-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line); }
+#learning-stats div { display: grid; align-content: start; background: var(--surface); padding: 10px 14px; font-size: 12px; }
+#learning-stats strong { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#learning-path { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; background: var(--surface-muted); padding: 10px 14px; }
+#learning-path span { margin-right: 6px; }
+#learning-path button { min-height: 28px; font-size: 11px; padding: 3px 8px; }
+#learning-path [data-kind="lesson"] { color: var(--success-ink); background: var(--success-soft); }
+#learning-path [data-kind="paused"], #learning-path [data-kind="check_failed"] { color: var(--danger-ink); }
+
+@media (max-width: 965px) {
+  #learning-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
