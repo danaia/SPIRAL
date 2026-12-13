@@ -3,6 +3,13 @@ const cancelDictation = document.getElementById("cancel-dictation");
 const dictationMeter = document.getElementById("dictation-meter");
 const dictationCanvas = document.getElementById("dictation-waveform");
 const waveformContext = dictationCanvas.getContext("2d");
+const waveformReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+const waveformFlowRate = 0.045; // Track widths per second.
+const waveformLayers = [
+  { color: "--waveform-blue", phase: 1.2, cycles: 1.85, height: 0.86 },
+  { color: "--waveform-violet", phase: 2.8, cycles: 2.1, height: 1 },
+  { color: "--waveform-pink", phase: 0.3, cycles: 1.65, height: 0.67 },
+];
 const dictationTime = document.getElementById("dictation-time");
 const dictationStatus = document.getElementById("dictation-status");
 const dictationDialog = document.getElementById("dictation-dialog");
@@ -193,9 +200,10 @@ function setDictationPhase(session, phase, message, error = false) {
   session.phase = phase;
   renderDictationControls(busy);
   showDictationStatus(message, error);
+  if (!dictationMeter.hidden) drawDictationWaveform(session.waveform, phase);
 }
 
-function drawDictationWaveform(history) {
+function drawDictationWaveform(waveform, phase) {
   const context = waveformContext;
   const width = dictationCanvas.clientWidth;
   const height = dictationCanvas.clientHeight;
@@ -210,59 +218,98 @@ function drawDictationWaveform(history) {
 
   const style = getComputedStyle(dictationMeter);
   const middle = height / 2;
-  const spacing = 4;
-  const columns = Math.floor((width - 4) / spacing);
-  const visible = Math.min(columns, history.length);
-  const right = width - 3;
   context.fillStyle = style.getPropertyValue("--waveform-guide").trim();
-  for (let i = visible; i < columns; i++) {
-    context.fillRect(right - i * spacing, middle - 0.5, 1, 1);
-  }
-  if (visible <= 0) return;
+  context.fillRect(0, middle - 0.5, width, 1);
+  if (phase === "opening") return;
 
-  const gradient = context.createLinearGradient(0, 0, width, 0);
-  gradient.addColorStop(0, style.getPropertyValue("--waveform-start").trim());
-  gradient.addColorStop(0.62, style.getPropertyValue("--waveform-middle").trim());
-  gradient.addColorStop(1, style.getPropertyValue("--waveform-end").trim());
-  const amplitude = sample => Math.pow(Math.min(1, sample / 12500), 0.6) * (middle - 3);
-  context.strokeStyle = gradient;
-  context.lineWidth = 2;
-  context.lineCap = "round";
-  context.beginPath();
-  for (let i = 0; i < visible; i++) {
-    const [low, high] = history[history.length - 1 - i];
-    const x = right - i * spacing;
-    context.moveTo(x, middle - Math.max(0.25, amplitude(high)));
-    context.lineTo(x, middle + Math.max(0.25, amplitude(-low)));
+  const steps = 64;
+  const flow = waveform.time * waveformFlowRate;
+  const heightFactor = 0.11 + waveform.level * 0.89;
+  for (const layer of waveformLayers) {
+    const color = style.getPropertyValue(layer.color).trim();
+    const paint = context.createLinearGradient(0, 0, width, 0);
+    paint.addColorStop(0, "transparent");
+    paint.addColorStop(0.18, color);
+    paint.addColorStop(0.82, color);
+    paint.addColorStop(1, "transparent");
+
+    const points = [];
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const edge = Math.sin(u * Math.PI) ** 0.75;
+      const angle = (u + flow) * 2 * Math.PI * layer.cycles + layer.phase;
+      const body = Math.sin(angle) * 0.8 + Math.sin(angle * 0.52 + layer.phase) * 0.2;
+      const y = middle + body * edge * (middle - 8) * heightFactor * layer.height;
+      const thickness = (1.2 + (1 + Math.sin(angle - 0.8)) * 3.8) * edge * heightFactor;
+      points.push([u * width, y, thickness]);
+    }
+
+    context.fillStyle = paint;
+    context.strokeStyle = paint;
+    context.beginPath();
+    context.moveTo(0, middle);
+    for (const [x, y, thickness] of points) context.lineTo(x, y - thickness * 0.4);
+    for (let i = steps; i >= 0; i--) {
+      const [x, y, thickness] = points[i];
+      context.lineTo(x, y + thickness);
+    }
+    context.closePath();
+    context.globalAlpha = 0.18;
+    context.fill();
+
+    context.beginPath();
+    context.moveTo(0, middle);
+    for (const [x, y, thickness] of points) context.lineTo(x, y - thickness * 0.4);
+    context.globalAlpha = 0.12 * heightFactor;
+    context.lineWidth = 4.5;
+    context.stroke();
+    context.globalAlpha = 0.22 + waveform.level * 0.66;
+    context.lineWidth = 1.1;
+    context.stroke();
   }
-  context.stroke();
+  context.globalAlpha = 1;
+}
+
+function waveformNeedsFrame(waveform) {
+  return !waveformReducedMotion.matches || Math.abs(waveform.target - waveform.level) > 0.002;
+}
+
+function animateDictationWaveform(session, timestamp) {
+  const waveform = session.waveform;
+  waveform.frame = null;
+  if (dictationSession !== session || session.phase !== "recording") return;
+
+  const seconds = Math.max(0, Math.min(0.064, (timestamp - waveform.lastFrame) / 1000));
+  waveform.lastFrame = timestamp;
+  // A short attack makes speech visible, while a longer release lets the ribbons settle.
+  const response = waveform.target > waveform.level ? 0.145 : 0.65;
+  waveform.level += (waveform.target - waveform.level) * (1 - Math.exp(-seconds / response));
+  if (!waveformReducedMotion.matches) waveform.time += seconds;
+  drawDictationWaveform(waveform, session.phase);
+  if (waveformNeedsFrame(waveform)) {
+    waveform.frame = requestAnimationFrame(next => animateDictationWaveform(session, next));
+  }
 }
 
 function updateDictationWaveform(session, peaks, elapsedMs) {
-  // One bar per 10 ms keeps the display consistent for short and full audio frames.
-  const columns = Math.min(peaks.length, Math.max(1, Math.round((elapsedMs - session.waveformElapsed) / 10)));
-  session.waveformElapsed = elapsedMs;
-  for (let column = 0; column < columns; column++) {
-    const start = Math.floor(column * peaks.length / columns);
-    const end = Math.floor((column + 1) * peaks.length / columns);
-    let low = 0;
-    let high = 0;
-    for (let i = start; i < end; i++) {
-      low = Math.min(low, peaks[i][0]);
-      high = Math.max(high, peaks[i][1]);
-    }
-    session.waveform.push([low, high]);
-  }
-  if (session.waveform.length > 240) session.waveform.splice(0, session.waveform.length - 240);
-
   const seconds = Math.floor(elapsedMs / 1000);
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   if (dictationTime.textContent !== time) dictationTime.textContent = time;
-  drawDictationWaveform(session.waveform);
+
+  const waveform = session.waveform;
+  const power = peaks.reduce((sum, [low, high]) => sum + Math.max(-low, high) ** 2, 0);
+  const loudness = Math.sqrt(power / Math.max(1, peaks.length));
+  waveform.target = Math.min(1, Math.max(0, loudness - 90) / 8500) ** 0.68;
+  if (waveform.frame === null && waveformNeedsFrame(waveform)) {
+    waveform.lastFrame = performance.now();
+    waveform.frame = requestAnimationFrame(next => animateDictationWaveform(session, next));
+  }
 }
 
 new ResizeObserver(() => {
-  if (dictationSession && !dictationMeter.hidden) drawDictationWaveform(dictationSession.waveform);
+  if (dictationSession && !dictationMeter.hidden) {
+    drawDictationWaveform(dictationSession.waveform, dictationSession.phase);
+  }
 }).observe(dictationCanvas);
 
 function insertDictation(session, text) {
@@ -300,13 +347,11 @@ async function startDictation(provider) {
     draft: prompt.value,
     start: prompt.selectionStart,
     end: prompt.selectionEnd,
-    waveform: [],
-    waveformElapsed: 0,
+    waveform: { level: 0, target: 0, time: 0, lastFrame: 0, frame: null },
   };
   dictationSession = session;
-  setDictationPhase(session, "opening", "Opening your default microphone…");
   dictationTime.textContent = "0:00";
-  drawDictationWaveform(session.waveform);
+  setDictationPhase(session, "opening", "Opening your default microphone…");
   try {
     if (!window.__TAURI__) throw new Error("Open SPIRAL in the Tauri desktop window to dictate.");
     const events = new window.__TAURI__.core.Channel();
