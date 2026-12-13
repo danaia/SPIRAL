@@ -551,3 +551,8 @@ dialog::backdrop { background: var(--scrim); }
 .top .header-appearance { border: 1px solid var(--line-strong); background: var(--surface); }
 .top .header-appearance select { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; opacity: 0; padding: 0; }
 .top .header-appearance:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.top .host-platform { width: 32px; color: var(--ink-muted); }
+.top .host-platform[hidden], .host-platform svg { display: none; }
+.host-platform[data-os="macos"] [data-platform="macos"],
+.host-platform[data-os="linux"] [data-platform="linux"] { display: block; }

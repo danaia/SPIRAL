@@ -634,6 +634,11 @@ async fn output(mut command: Command, deadline: Duration) -> Result<String> {
     }
 }
 
+#[tauri::command]
+fn host_platform() -> &'static str {
+    std::env::consts::OS
+}
+
 fn runtime_path() -> Option<std::ffi::OsString> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let data = std::env::var_os("XDG_DATA_HOME")
@@ -643,10 +648,15 @@ fn runtime_path() -> Option<std::ffi::OsString> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dedicated_bin = data.map(|data| data.join("spiral-runtime/node_modules/.bin"));
     let local_bin = home.map(|home| home.join(".local/bin"));
+    #[cfg(target_os = "macos")]
+    let package_bins = ["/opt/homebrew/bin", "/usr/local/bin"];
+    #[cfg(not(target_os = "macos"))]
+    let package_bins: [&str; 0] = [];
     let paths = dedicated_bin
         .into_iter()
         .chain(std::env::split_paths(&path))
-        .chain(local_bin);
+        .chain(local_bin)
+        .chain(package_bins.into_iter().map(PathBuf::from));
     std::env::join_paths(paths).ok()
 }
 
@@ -1945,11 +1955,19 @@ async fn open_terminal(_app: &App, folder: &Path, directory: &Path, args: &[&str
         .mode(0o600)
         .open(&log_path)
         .map_err(|error| format!("Could not open {}: {error}", log_path.display()))?;
-    for candidate in ["kitty", "foot", "alacritty", "x-terminal-emulator"] {
+    let mut last_error = None;
+    for (candidate, execute_flag) in [
+        ("kitty", "-e"),
+        ("foot", "-e"),
+        ("alacritty", "-e"),
+        ("gnome-terminal", "--"),
+        ("konsole", "-e"),
+        ("x-terminal-emulator", "-e"),
+    ] {
         let mut terminal = runtime_command(candidate);
         terminal
             .current_dir(folder)
-            .arg("-e")
+            .arg(execute_flag)
             .args(args)
             .stderr(log.try_clone().map_err(err)?);
         match terminal.spawn() {
@@ -1957,10 +1975,11 @@ async fn open_terminal(_app: &App, folder: &Path, directory: &Path, args: &[&str
                 // Surface immediate launch failures while leaving a live terminal detached.
                 if let Ok(status) = time::timeout(Duration::from_millis(250), child.wait()).await {
                     if !status.map_err(err)?.success() {
-                        return Err(format!(
+                        last_error = Some(format!(
                             "{candidate} could not start the terminal command. See {}.",
                             log_path.display()
                         ));
+                        continue;
                     }
                 } else {
                     tauri::async_runtime::spawn(async move {
@@ -1973,7 +1992,7 @@ async fn open_terminal(_app: &App, folder: &Path, directory: &Path, args: &[&str
             Err(error) => return Err(format!("Could not open {candidate}: {error}")),
         }
     }
-    Err("No supported terminal found.".into())
+    Err(last_error.unwrap_or_else(|| "No supported terminal found.".into()))
 }
 
 fn main() {
@@ -2079,6 +2098,7 @@ fn main() {
             code_workspace::read_code_file,
             code_workspace::save_code_file,
             completion_metrics,
+            host_platform,
             project_launcher,
             launch_project,
             rate_outcome,

@@ -1,6 +1,6 @@
 # SPIRAL
 
-SPIRAL is a standalone Linux desktop console for delegating a local coding task across Pi Dev agents in Herdr. The default model is `qwen/qwen4-35b-a3b` served by LM Studio at `http://100.102.192.7:1234/v1` over Tailscale.
+SPIRAL is a standalone macOS and Linux desktop console for delegating a local coding task across Pi Dev agents in Herdr. The default model is `qwen/qwen4-35b-a3b` served by LM Studio at `http://100.102.192.7:1234/v1` over Tailscale.
 
 ## Run locally
 

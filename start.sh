@@ -4,6 +4,12 @@ set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd -- "$project_dir"
 
+spiral_system="$(uname -s)"
+case "$spiral_system" in
+    Darwin|Linux) ;;
+    *) printf 'SPIRAL supports macOS and Linux. Detected %s.\n' "$spiral_system" >&2; exit 1 ;;
+esac
+
 spiral_pi_bin="${XDG_DATA_HOME:-$HOME/.local/share}/spiral-runtime/node_modules/.bin"
 if [[ -x "$spiral_pi_bin/pi" ]]; then
     export PATH="$spiral_pi_bin:$PATH"
@@ -53,7 +59,7 @@ if (( ${#cargo_command[@]} == 0 )); then
     exit 1
 fi
 
-if [[ "$(uname -s)" == Darwin && -z "${DEVELOPER_DIR:-}" && -z "${SDKROOT:-}" ]] &&
+if [[ "$spiral_system" == Darwin && -z "${DEVELOPER_DIR:-}" && -z "${SDKROOT:-}" ]] &&
     ! xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 &&
     spiral_sdk="$(DEVELOPER_DIR=/Library/Developer/CommandLineTools xcrun --sdk macosx --show-sdk-path 2>/dev/null)"; then
     export DEVELOPER_DIR=/Library/Developer/CommandLineTools
@@ -62,7 +68,7 @@ if [[ "$(uname -s)" == Darwin && -z "${DEVELOPER_DIR:-}" && -z "${SDKROOT:-}" ]]
     export CXX="${CXX:-$DEVELOPER_DIR/usr/bin/clang++}"
 fi
 
-if [[ "$(uname -s)" == Darwin ]]; then
+if [[ "$spiral_system" == Darwin ]]; then
     if [[ ! -x node_modules/.bin/tauri ]]; then
         printf 'SPIRAL requires its local Tauri CLI. Run npm ci, then ./start.sh.\n' >&2
         exit 1
