@@ -8,6 +8,7 @@
     "monaco-editor": "0.53.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
     "esbuild": "0.28.2"
   }
 }

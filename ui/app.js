@@ -181,12 +181,33 @@ function chime(event) {
   void invoke("play_chime", { event }).catch(() => {});
 }
 
-let launchRunId;
 get("launch-project").addEventListener("click", () => action(() => invoke("launch_project", {
-  runId: launchRunId, completion: visibleCompletion
+  folder: get("folder").value
 })));
-function showCompletion(completion, launchReady = false) {
-  get("launch-project").hidden = !completion || !launchReady;
+let launcherRequest = 0;
+async function refreshLauncher() {
+  const request = ++launcherRequest;
+  const folder = get("folder").value.trim();
+  if (!folder || !window.__TAURI__) {
+    get("launch-project").hidden = true;
+    return;
+  }
+  try {
+    const kind = await invoke("project_launcher", { folder });
+    if (request !== launcherRequest || folder !== get("folder").value.trim()) return;
+    const button = get("launch-project");
+    button.hidden = !kind;
+    button.querySelector("span").textContent = kind === "website" ? "Launch website" : kind === "app" ? "Launch app" : "Launch project";
+  } catch {
+    if (request === launcherRequest) get("launch-project").hidden = true;
+  }
+}
+get("folder").addEventListener("input", () => {
+  get("launch-project").hidden = true;
+  void refreshLauncher();
+});
+get("folder").addEventListener("change", refreshLauncher);
+function showCompletion(completion) {
   get("run-complete").hidden = !completion;
   get("outcome-feedback").hidden = !completion;
   if (completionSeen && completion && completion !== lastCompletion) {
@@ -235,7 +256,7 @@ function notice(message, error = false) {
 
 function controls() {
   for (const id of ["folder", "choose-folder", "blender-mcp"]) get(id).disabled = busy || active;
-  for (const id of ["open-models", "prompt", "attach-images"]) get(id).disabled = busy;
+  for (const id of ["open-models", "prompt", "attach-images", "launch-project"]) get(id).disabled = busy;
   renderDictationControls(busy);
   for (const id of ["stop", "attach"]) get(id).disabled = busy || !active;
   get("prompt-label").textContent = active ? `Message to ${tabs[role].textContent}` : "Task";
@@ -400,8 +421,7 @@ async function refresh() {
     controls();
     if (selected !== role) return;
     void restoreSentImages(snapshot?.images);
-    launchRunId = snapshot?.run.id;
-    showCompletion(snapshot?.completion, snapshot?.launch_ready);
+    showCompletion(snapshot?.completion);
     for (const [id, accepted] of [["accept-outcome", true], ["reject-outcome", false]]) {
       get(id).setAttribute("aria-pressed", String(snapshot?.feedback === accepted));
       get(id).disabled = snapshot?.feedback === accepted;
@@ -419,6 +439,7 @@ async function refresh() {
       get("blender-mcp").checked = Boolean(snapshot.run.blender_mcp);
     }
     get("project").textContent = snapshot?.run.folder ?? "";
+    void refreshLauncher();
     get("empty").hidden = active;
     const output = get("output");
     output.hidden = !active;
@@ -498,7 +519,9 @@ get("choose-folder").addEventListener("click", () => action(async () => {
   const folder = await invoke("choose_work_folder", { current: get("folder").value });
   if (folder !== null) {
     get("folder").value = folder;
+    get("launch-project").hidden = true;
     localStorage.setItem("spiral-work-folder", folder);
+    void refreshLauncher();
   }
 }));
 

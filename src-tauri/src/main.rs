@@ -1701,12 +1701,6 @@ async fn snapshot(
     };
     let directory = app.root.join(&run.id);
     let completion = verified_completion(&directory.join("mail"))?;
-    let launch_ready = completion.is_some()
-        && run
-            .graph
-            .as_ref()
-            .is_none_or(glyphchain::RunConfig::launcher_required)
-        && run.folder.join("start.sh").is_file();
     let feedback = completion
         .as_deref()
         .and_then(|id| knowledge::feedback(&directory, id));
@@ -1716,7 +1710,7 @@ async fn snapshot(
         .unwrap_or_default();
     Ok(
         json!({"run": run, "agents": agents.as_ref().ok().and_then(|a| a["agents"].as_array()),
-        "launch_ready": launch_ready, "terminal": terminal, "completion": completion, "feedback": feedback, "images": images,
+        "terminal": terminal, "completion": completion, "feedback": feedback, "images": images,
         "error": agents.err().or(app.delivery_error.lock().await.clone())}),
     )
 }
@@ -1795,28 +1789,99 @@ async fn stop(app: tauri::State<'_, App>) -> Result<()> {
 #[tauri::command]
 async fn attach(app: tauri::State<'_, App>) -> Result<()> {
     let run = app.active()?.ok_or("Start a run first.")?;
-    open_terminal(&app, &run, &["herdr", "--session", &run.id]).await
+    open_terminal(
+        &app,
+        &run.folder,
+        &app.root.join(&run.id),
+        &["herdr", "--session", &run.id],
+    )
+    .await
+}
+
+fn launch_folder(app: &App, folder: &str) -> Result<PathBuf> {
+    if let Some(run) = app.active()? {
+        return Ok(run.folder);
+    }
+    let path =
+        fs::canonicalize(folder).map_err(|error| format!("Could not open work folder: {error}"))?;
+    if !path.is_dir() || path.parent().is_none() {
+        return Err("Choose a project directory.".into());
+    }
+    Ok(path)
 }
 
 #[tauri::command]
-async fn launch_project(
-    app: tauri::State<'_, App>,
-    run_id: String,
-    completion: String,
-) -> Result<()> {
-    let _guard = app.gate.lock().await;
-    let run = app.active()?.ok_or("No active run.")?;
-    if run.id != run_id
-        || verified_completion(&app.root.join(&run.id).join("mail"))?.as_deref()
-            != Some(&completion)
-    {
-        return Err("This completion has been superseded.".into());
+async fn project_launcher(app: tauri::State<'_, App>, folder: String) -> Result<Option<String>> {
+    if folder.trim().is_empty() && app.active()?.is_none() {
+        return Ok(None);
     }
-    if !run.folder.join("start.sh").is_file() {
+    let folder = launch_folder(&app, &folder)?;
+    if !folder.join("start.sh").is_file() {
+        return Ok(None);
+    }
+    Ok(Some(launcher_kind(&folder).into()))
+}
+
+fn launcher_kind(folder: &Path) -> &'static str {
+    let cargo = fs::read_to_string(folder.join("Cargo.toml")).unwrap_or_default();
+    let script = fs::read_to_string(folder.join("start.sh")).unwrap_or_default();
+    if folder.join("src-tauri/tauri.conf.json").is_file()
+        || cargo.contains("tauri")
+        || script.contains("tauri dev")
+    {
+        "app"
+    } else if cargo.contains("bevy")
+        || script.contains("bevy")
+        || script.contains("metal")
+        || folder.join("Package.swift").is_file()
+    {
+        "app"
+    } else if folder.join("package.json").is_file()
+        || folder.join("index.html").is_file()
+        || script.contains("http://")
+        || script.contains("https://")
+    {
+        "website"
+    } else {
+        "project"
+    }
+}
+
+#[tauri::command]
+async fn launch_project(app: tauri::State<'_, App>, folder: String) -> Result<()> {
+    let _guard = app.gate.lock().await;
+    let folder = launch_folder(&app, &folder)?;
+    if !folder.join("start.sh").is_file() {
         return Err("The project has no start.sh launcher.".into());
     }
-    open_terminal(&app, &run, &["bash", "./start.sh"]).await
+    let args: &[&str] = if launcher_kind(&folder) == "website" {
+        &["bash", "-c", WEBSITE_LAUNCHER]
+    } else {
+        &["bash", "./start.sh"]
+    };
+    open_terminal(&app, &folder, &app.root, args).await
 }
+
+// Watch the server's actual output so a dynamically chosen port works too.
+const WEBSITE_LAUNCHER: &str = r#"
+url_pattern='https?://(localhost|127[.]0[.]0[.]1|0[.]0[.]0[.]0):[0-9]+'
+exec bash ./start.sh > >(
+    opened=
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line"
+        if [[ -z "$opened" && "$line" =~ $url_pattern ]]; then
+            url=${BASH_REMATCH[0]}
+            url=${url/0.0.0.0/localhost}
+            opened=1
+            if [[ -x /usr/bin/open ]]; then
+                /usr/bin/open "$url" </dev/null >/dev/null 2>&1 &
+            elif command -v xdg-open >/dev/null; then
+                xdg-open "$url" </dev/null >/dev/null 2>&1 &
+            fi
+        fi
+    done
+) 2>&1
+"#;
 
 #[cfg(target_os = "macos")]
 fn write_terminal_launcher(file: &mut fs::File, folder: &Path, args: &[&str]) -> io::Result<()> {
@@ -1853,13 +1918,13 @@ fn write_terminal_launcher(file: &mut fs::File, folder: &Path, args: &[&str]) ->
 }
 
 #[cfg(target_os = "macos")]
-async fn open_terminal(app: &App, run: &Run, args: &[&str]) -> Result<()> {
+async fn open_terminal(_app: &App, folder: &Path, directory: &Path, args: &[&str]) -> Result<()> {
     let mut launcher = tempfile::Builder::new()
         .prefix("SPIRAL-")
         .suffix(".command")
-        .tempfile_in(app.root.join(&run.id))
+        .tempfile_in(directory)
         .map_err(err)?;
-    write_terminal_launcher(launcher.as_file_mut(), &run.folder, args).map_err(err)?;
+    write_terminal_launcher(launcher.as_file_mut(), folder, args).map_err(err)?;
     // Terminal reads the launcher asynchronously. The script removes itself when it starts.
     let (_, path) = launcher.keep().map_err(err)?;
     let mut command = Command::new("/usr/bin/open");
@@ -1872,8 +1937,8 @@ async fn open_terminal(app: &App, run: &Run, args: &[&str]) -> Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn open_terminal(app: &App, run: &Run, args: &[&str]) -> Result<()> {
-    let log_path = app.root.join(&run.id).join("terminal.log");
+async fn open_terminal(_app: &App, folder: &Path, directory: &Path, args: &[&str]) -> Result<()> {
+    let log_path = directory.join("terminal.log");
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1883,7 +1948,7 @@ async fn open_terminal(app: &App, run: &Run, args: &[&str]) -> Result<()> {
     for candidate in ["kitty", "foot", "alacritty", "x-terminal-emulator"] {
         let mut terminal = runtime_command(candidate);
         terminal
-            .current_dir(&run.folder)
+            .current_dir(folder)
             .arg("-e")
             .args(args)
             .stderr(log.try_clone().map_err(err)?);
@@ -1923,8 +1988,17 @@ fn main() {
         }
         return;
     }
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            if cfg!(target_os = "macos") && window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if window.hide().is_ok() {
+                        api.prevent_close();
+                    }
+                }
+            }
+        })
         .setup(|handle| {
             let root = handle.path().app_local_data_dir()?;
             private_dir(&root).map_err(io::Error::other)?;
@@ -2005,6 +2079,7 @@ fn main() {
             code_workspace::read_code_file,
             code_workspace::save_code_file,
             completion_metrics,
+            project_launcher,
             launch_project,
             rate_outcome,
             attachment_preview,
@@ -2012,8 +2087,21 @@ fn main() {
             stop,
             attach
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Could not run SPIRAL");
+
+    app.run(|handle, event| {
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Reopen { .. }) {
+            if let Some(window) = handle.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (handle, event);
+    });
 }
 
 #[cfg(test)]

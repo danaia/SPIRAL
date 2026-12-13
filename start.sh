@@ -62,5 +62,23 @@ if [[ "$(uname -s)" == Darwin && -z "${DEVELOPER_DIR:-}" && -z "${SDKROOT:-}" ]]
     export CXX="${CXX:-$DEVELOPER_DIR/usr/bin/clang++}"
 fi
 
+if [[ "$(uname -s)" == Darwin ]]; then
+    if [[ ! -x node_modules/.bin/tauri ]]; then
+        printf 'SPIRAL requires its local Tauri CLI. Run npm ci, then ./start.sh.\n' >&2
+        exit 1
+    fi
+    node_modules/.bin/tauri build --debug --bundles app -- --locked
+    target_dir="$(
+        cd src-tauri
+        "${cargo_command[@]}" metadata --locked --no-deps --format-version 1 |
+            node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory'
+    )"
+    app_bundle="$target_dir/debug/bundle/macos/SPIRAL.app"
+    if ! /usr/bin/codesign --verify --strict "$app_bundle" 2>/dev/null; then
+        /usr/bin/codesign --force --sign - "$app_bundle"
+    fi
+    exec /usr/bin/open --env "PATH=$PATH" "$app_bundle"
+fi
+
 npm run build
 exec "${cargo_command[@]}" run --locked --manifest-path src-tauri/Cargo.toml
