@@ -2,3 +2,5 @@
 /src-tauri/gen/schemas/
 /node_modules/
 /ui/monaco/
+
+.DS_Store
