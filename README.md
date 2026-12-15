@@ -4,7 +4,7 @@ SPIRAL is a standalone Linux desktop console for delegating a local coding task 
 
 ## Run locally
 
-Install Rust, Node.js with npm, the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/), [Pi Dev](https://pi.dev/), and [Herdr](https://herdr.dev/). Building from source also requires CMake, a C++ compiler, and libclang for the bundled Whisper runtime. The app discovers `pi` and `herdr` on its executable search path. Connect to the tailnet before starting a run.
+Install Rust, Node.js with npm, the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/), [Pi Dev](https://pi.dev/), and [Herdr](https://herdr.dev/). Building from source also requires CMake, a C++ compiler, and libclang for the bundled Whisper runtime. The app discovers `pi` and `herdr` on its executable search path. Set your server address in **Models** before starting a run.
 
 ```sh
 npm ci
