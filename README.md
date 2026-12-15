@@ -1,21 +1,62 @@
 # SPIRAL
 
-SPIRAL is a standalone macOS and Linux desktop console for delegating a local coding task across Pi Dev agents in Herdr. The default model is `qwen/qwen4-35b-a3b` served by LM Studio at `http://100.102.192.7:1234/v1` over Tailscale.
+**Your coding agents can remember what worked last time.** SPIRAL is a desktop app for macOS and Linux that coordinates three Pi agents in Herdr. With project memory on by default, each verified fix can give the next run a head start.
 
-## Run locally
+```mermaid
+flowchart LR
+    A["Run 1<br/>CSV exports break on commas"] --> B["Builder<br/>Quotes CSV fields"]
+    B --> C["Tester<br/>Regression test passes"]
+    C --> D[("Project memory<br/>Fix + test evidence")]
+    D --> E["Later run<br/>Recall the fix for a similar export"]
+```
 
-Install Rust 1.94 or newer, Node.js with npm, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/), [Pi Dev](https://pi.dev/), and [Herdr](https://herdr.dev/). Building from source also requires CMake, a C++ compiler, and libclang for the bundled Whisper runtime. The app discovers `pi` and `herdr` on its executable search path. Connect to the tailnet before starting a run.
+For example, when you add a second export, a local agent can recall the earlier fix and test a name like `Smith, Jo` before shipping. The new code still has to pass its own checks.
+
+Open **Project memory** to see the evidence and rate what worked. **Learn from last change** can also capture edits made outside SPIRAL as unverified notes. Learning happens through recall and leaves model weights unchanged.
+
+## Start SPIRAL
+
+On both platforms, run **`./start.sh`** from the SPIRAL folder. For the first launch, follow the setup for your system, then run the shared commands below.
+
+### Mac
+
+Install the command line tools, then use [Homebrew](https://brew.sh/) for Node.js and CMake.
 
 ```sh
+xcode-select --install
+```
+
+Once the installer finishes, run `brew install node cmake`.
+
+### Linux (Ubuntu or Debian)
+
+```sh
+sudo apt update
+sudo apt install git rsync curl wget file build-essential pkg-config cmake clang libclang-dev \
+  libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pipewire-bin
+```
+
+Install [Node.js LTS with npm](https://nodejs.org/). For other distributions, follow [Tauri’s Linux setup](https://v2.tauri.app/start/prerequisites/#linux) and install Git, rsync, CMake, Clang and libclang. PipeWire provides optional dictation and chimes.
+
+### First launch on either system
+
+Install [Rust 1.94 or newer](https://rustup.rs/), [Pi Dev](https://pi.dev/) and [Herdr](https://herdr.dev/). Make sure your terminal can find `pi` and `herdr`. If you already have the repo, start at `npm ci` inside the SPIRAL folder.
+
+```sh
+git clone https://github.com/danaia/SPIRAL.git
+cd SPIRAL
 npm ci
 ./start.sh
 ```
 
+The first build can take a few minutes. On Mac, the script opens `src-tauri/target/debug/bundle/macos/SPIRAL.app`. On Linux, it runs the app directly from the terminal. **Next time, just run `./start.sh`.**
+
+<details>
+<summary>Optional runtime, Linux graphics and Ubuntu packaging</summary>
+
 If the Rust compiler on `PATH` is too old, `start.sh` looks for a compatible installed rustup toolchain.
 
 On Linux with the NVIDIA kernel module loaded, SPIRAL defaults to CPU painting in WebKitGTK to avoid a driver crash during live terminal updates. This leaves model acceleration unchanged. To test GPU painting after a driver update, run `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0 ./start.sh`.
-
-On macOS, `./start.sh` builds and opens `src-tauri/target/debug/bundle/macos/SPIRAL.app`. You can reopen that bundle from Finder or the Dock.
 
 SPIRAL prefers the tools in `$XDG_DATA_HOME/spiral-runtime/node_modules/.bin`, using `~/.local/share` as the default data directory. To provide a dedicated Pi and Node.js runtime, run:
 
@@ -23,11 +64,17 @@ SPIRAL prefers the tools in `$XDG_DATA_HOME/spiral-runtime/node_modules/.bin`, u
 npm install --prefix "${XDG_DATA_HOME:-$HOME/.local/share}/spiral-runtime" --save-exact @earendil-works/pi-coding-agent@1.9.0 node@24.16.0
 ```
 
-## Package for Ubuntu
+#### Package for Ubuntu
 
 With the Tauri CLI installed, run `npm ci` and then `cargo tauri build -- --locked` from the project root. The `.deb` is written to `src-tauri/target/release/bundle/deb/`. Install it with your package manager, then open **SPIRAL** from the app menu. The installed app embeds the interface and uses the available Pi and Herdr runtimes.
 
 For a standalone executable, run `npm ci`, `npm run build`, and `cargo build --release --locked --manifest-path src-tauri/Cargo.toml`. The executable is at `src-tauri/target/release/spiral`.
+
+</details>
+
+## Start your first run
+
+Open **Models** to choose a provider. The default model is `qwen/qwen4-35b-a3b` served by LM Studio at `http://100.102.192.7:1234/v1`. Connect to the corresponding Tailscale network to use that endpoint, or configure another provider.
 
 Choose a trusted **Work folder**, enter a brief, then select **Start run**. All three agents work in that folder, and SPIRAL remembers the folder for the next run. The orchestrator delegates to the builder, the builder hands off to the tester, and the tester reports back. Select a role to see its terminal output or queue a follow-up. **Open Herdr** attaches an interactive terminal for prompts that need direct input. **Stop run** stops the current named Herdr server.
 
@@ -87,7 +134,7 @@ For other commands, select **Choose specific tests instead** and **Add test**. G
 
 Under **AI help**, G1 sends compact lessons to local agents by default. Enter a model name to limit lessons to one model. For regular text, provide that model’s matching `tokenizer.json` file.
 
-To start fresh, stop the run, wait for pending checks and guidance, then choose **Dashboard → Settings → All memory → Clear all memory**. Type `CLEAR` and confirm. This resets learning for all projects on this Mac, including shared lessons, learning feedback, graph evidence, dashboard replay and AI summaries. History retains raw run records and checkpoints for restore. SPIRAL excludes these runs from recall and re-import. This is a learning reset, not secure file erasure. Project files, approved checks, settings, profiles and connected accounts stay intact.
+To start fresh, stop the run, wait for pending checks and guidance, then choose **Dashboard → Settings → All memory → Clear all memory**. Type `CLEAR` and confirm. This resets learning for all projects on this computer, including shared lessons, learning feedback, graph evidence, dashboard replay and AI summaries. History retains raw run records and checkpoints for restore. SPIRAL excludes these runs from recall and re-import. This is a learning reset, not secure file erasure. Project files, approved checks, settings, profiles and connected accounts stay intact.
 
 After verification, select the **Verified lesson candidate** event and write the generalized problem and approach under **Review lesson**. Approval lets another work folder retrieve that wording only with the same supported profile and exact dependency versions. The Vue/Flask pilot reads Vue and Pinia from `package-lock.json` or `bun.lock`, and Flask from an exact pin in `requirements.txt`. The Rust/Vulkan pilot reads bindings from `Cargo.lock` and the exact SDK version from settings. Unknown versions or ambiguous profiles keep the lesson private. The Dashboard can revoke sharing or archive a superseded lesson while retaining its evidence. A rejected outcome removes that lesson from recall.
 
