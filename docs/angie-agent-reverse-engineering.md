@@ -70,4 +70,4 @@ The dispatcher checks the disk queue every 120 ms and asks Herdr for role states
 
 The live smoke test times a new Herdr session through the tester's report on the configured Qwen model. Its workload is a small file edit and an independent file check. ANGI's automatic acceptance runner, revision-bound evidence, and OS-specific source lookup and compaction extensions remain separate from this timing.
 
-Two runs of the updated smoke test on the Tailscale Qwen4 server completed in 14.88 and 12.56 seconds. Earlier SPIRAL runs of the same small edit and verification workflow took 16.15 and 19.11 seconds. These observations include model response time and are not a controlled side-by-side benchmark against a deployed ANGI system.
+Two runs of the updated smoke test on the configured Qwen4 server completed in 14.88 and 12.56 seconds. Earlier SPIRAL runs of the same small edit and verification workflow took 16.15 and 19.11 seconds. These observations include model response time and are not a controlled side-by-side benchmark against a deployed ANGI system.
