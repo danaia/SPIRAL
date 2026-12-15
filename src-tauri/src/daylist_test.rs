@@ -28,7 +28,7 @@ fn daylist_recall() -> Result<()> {
             dictation: dictation::Dictation::default(),
         };
         let model = "qwen/qwen4-35b-a3b";
-        let endpoint = "http://100.102.192.7:1234/v1";
+        let endpoint = "http://127.0.0.1:1234/v1";
         let code = format!("DL-{}", &Uuid::new_v4().simple().to_string()[..10]);
         let proof = folder.join("proof.txt");
         let python = folder.join(".venv/bin/python");

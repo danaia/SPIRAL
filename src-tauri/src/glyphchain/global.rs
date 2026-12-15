@@ -309,7 +309,7 @@ mod tests {
         assert!(data.lessons.len() >= 2);
         tauri::async_runtime::block_on(generate(
             root.clone(),
-            "http://100.102.192.7:1234/v1".into(),
+            "http://127.0.0.1:1234/v1".into(),
             "qwen/qwen4-35b-a3b".into(),
             data.revision,
         ))?;

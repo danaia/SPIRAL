@@ -74,7 +74,7 @@ For a standalone executable, run `npm ci`, `npm run build`, and `cargo build --r
 
 ## Start your first run
 
-Open **Models** to choose a provider. The default model is `qwen/qwen4-35b-a3b` served by LM Studio at `http://100.102.192.7:1234/v1`. Connect to the corresponding Tailscale network to use that endpoint, or configure another provider.
+Open **Models** to choose a provider. The default model is `qwen/qwen4-35b-a3b` served by LM Studio at `http://127.0.0.1:1234/v1`. If your server runs elsewhere, enter its URL under **Model endpoint** or choose another provider.
 
 Choose a trusted **Work folder**, enter a brief, then select **Start run**. All three agents work in that folder, and SPIRAL remembers the folder for the next run. The orchestrator delegates to the builder, the builder hands off to the tester, and the tester reports back. Select a role to see its terminal output or queue a follow-up. **Open Herdr** attaches an interactive terminal for prompts that need direct input. **Stop run** stops the current named Herdr server.
 

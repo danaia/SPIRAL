@@ -2754,7 +2754,7 @@ mod tests {
                     setup(
                         &root,
                         &mut run,
-                        "http://100.102.192.7:1234/v1",
+                        "http://127.0.0.1:1234/v1",
                         None,
                         &scenario,
                         false,
@@ -2845,7 +2845,7 @@ mod tests {
             };
             let began = time::Instant::now();
             let result: Result<()> = async {
-                setup(&root, &mut run, "http://100.102.192.7:1234/v1", None, "Smoke test", false).await?;
+                setup(&root, &mut run, "http://127.0.0.1:1234/v1", None, "Smoke test", false).await?;
                 // A short fixture still needs a cut point for the manual compaction check.
                 let settings = root.join(&run.id).join("pi/settings.json");
                 let mut config: Value = serde_json::from_slice(&fs::read(&settings).map_err(err)?).map_err(err)?;

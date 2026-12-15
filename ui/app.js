@@ -348,7 +348,7 @@ function controls() {
 }
 
 const defaults = {
-  endpoint: "http://100.102.192.7:1234/v1",
+  endpoint: "http://127.0.0.1:1234/v1",
   selections: roles.map(() => ({ provider: "local", model: "qwen/qwen4-35b-a3b" })),
 };
 let config = defaults;
