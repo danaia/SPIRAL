@@ -72,9 +72,11 @@ For a standalone executable, run `npm ci`, `npm run build`, and `cargo build --r
 
 ## Start your first run
 
-Open **Models** to choose a provider. The default model is `qwen/qwen4-35b-a3b` served by LM Studio at `http://127.0.0.1:1234/v1`. If your server runs elsewhere, enter its URL under **Model endpoint** or choose another provider.
+Open **Models** to choose a provider. The default model is `qwen/qwen4-35b-a3b` served locally at `http://127.0.0.1:1234/v1`. If your server runs elsewhere, enter its URL under **Model endpoint** or choose another provider.
 
 Choose a trusted **Work folder**, enter a brief, then select **Start run**. All three agents work in that folder, and SPIRAL remembers the folder for the next run. The orchestrator delegates to the builder, the builder hands off to the tester, and the tester reports back. Select a role to see its terminal output or queue a follow-up. **Open Herdr** attaches an interactive terminal for prompts that need direct input. **Stop run** stops the current named Herdr server.
+
+For websites, select **Launch website** once and leave the server terminal open. **Open live site** reuses the running server. Follow-up prompts edit the same files, so a development server such as Vite can update the open page automatically. Keep the server in the foreground in `start.sh` and print its local URL. Stop it with Ctrl+C in its terminal.
 
 Each run uses a private Pi profile and a disk-backed handoff queue. The orchestrator and builder start together, and the tester starts on its first assignment. Pi runs with thinking off and skips the follow-up model call after a standalone handoff. Handoffs go to the intended role when it is idle or done. Herdr sessions survive closing SPIRAL, and queued handoffs resume when SPIRAL reopens. This version tracks one active run and uses terminal evidence from the tester for review. Agents run as the desktop user and can write to the chosen project.
 

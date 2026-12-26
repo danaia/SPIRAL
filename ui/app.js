@@ -274,7 +274,11 @@ async function refreshLauncher() {
     if (request !== launcherRequest || folder !== get("folder").value.trim()) return;
     const button = get("launch-project");
     button.hidden = !kind;
-    button.querySelector("span").textContent = kind === "website" ? "Launch website" : kind === "app" ? "Launch app" : "Launch project";
+    button.querySelector("span").textContent = ({
+      live: "Open live site", starting: "Starting website…", website: "Launch website", app: "Launch app"
+    })[kind] ?? "Launch project";
+    button.title = kind === "live" ? "Open the running website without restarting its development server"
+      : kind === "starting" ? "Waiting for the development server URL" : "Run start.sh in the project folder";
   } catch {
     if (request === launcherRequest) get("launch-project").hidden = true;
   }
@@ -351,10 +355,13 @@ const defaults = {
   endpoint: "http://127.0.0.1:1234/v1",
   selections: roles.map(() => ({ provider: "local", model: "qwen/qwen4-35b-a3b" })),
 };
+get("endpoint").placeholder = defaults.endpoint;
 let config = defaults;
 try {
   const saved = JSON.parse(localStorage.getItem("spiral-models"));
-  if (saved?.selections.length === roles.length) config = saved;
+  if (saved?.selections.length === roles.length) {
+    config = saved;
+  }
 } catch {
   // A malformed saved selection can be replaced in Models.
 }

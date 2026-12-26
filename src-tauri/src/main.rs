@@ -616,6 +616,12 @@ async fn submit(root: &Path, run: &Run, index: usize, path: &Path, mail: &Mail) 
             prompt.push_str("\nSPIRAL confirmed verification on the current files.");
         }
     }
+    // Resumed Herdr sessions may still have the previous workflow extension loaded.
+    if let Some(site) = live_website(root, &run.folder) {
+        prompt.push_str(&format!(
+            "\n\nSPIRAL website preview ({site}). Keep the user's development server running. Edit the served sources in place for hot reload. Verify the launcher and requested changes on this same site. Do not rerun start.sh, stop the process or free its port."
+        ));
+    }
     let submitting = path.with_extension("submitting");
     match fs::rename(path, &submitting) {
         Ok(()) => {}
@@ -1227,6 +1233,7 @@ async fn setup(
         .env("PI_OFFLINE", "1")
         .env("HERDR_CONFIG_PATH", config)
         .env("SPIRAL_MAIL", directory.join("mail"))
+        .env("SPIRAL_WEBSITE", website_state(root, &run.folder))
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(err)?)
         .stderr(log);
@@ -2159,6 +2166,9 @@ async fn project_launcher(app: tauri::State<'_, App>, folder: String) -> Result<
     if !folder.join("start.sh").is_file() {
         return Ok(None);
     }
+    if let Some(site) = live_website(&app.root, &folder) {
+        return Ok(Some(if site == "starting" { "starting" } else { "live" }.into()));
+    }
     Ok(Some(launcher_kind(&folder).into()))
 }
 
@@ -2194,34 +2204,44 @@ async fn launch_project(app: tauri::State<'_, App>, folder: String) -> Result<()
     if !folder.join("start.sh").is_file() {
         return Err("The project has no start.sh launcher.".into());
     }
-    let args: &[&str] = if launcher_kind(&folder) == "website" {
-        &["bash", "-c", WEBSITE_LAUNCHER]
+    if launcher_kind(&folder) == "website" {
+        let state = website_state(&app.root, &folder);
+        let path = state.to_str().ok_or("Invalid website state path")?;
+        let args = [
+            "bash",
+            "-c",
+            include_str!("website.sh"),
+            "spiral-website",
+            path,
+        ];
+        open_terminal(&app, &folder, &app.root, &args).await
     } else {
-        &["bash", "./start.sh"]
-    };
-    open_terminal(&app, &folder, &app.root, args).await
+        open_terminal(&app, &folder, &app.root, &["bash", "./start.sh"]).await
+    }
 }
 
-// Watch the server's actual output so a dynamically chosen port works too.
-const WEBSITE_LAUNCHER: &str = r#"
-url_pattern='https?://(localhost|127[.]0[.]0[.]1|0[.]0[.]0[.]0):[0-9]+'
-exec bash ./start.sh > >(
-    opened=
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        printf '%s\n' "$line"
-        if [[ -z "$opened" && "$line" =~ $url_pattern ]]; then
-            url=${BASH_REMATCH[0]}
-            url=${url/0.0.0.0/localhost}
-            opened=1
-            if [[ -x /usr/bin/open ]]; then
-                /usr/bin/open "$url" </dev/null >/dev/null 2>&1 &
-            elif command -v xdg-open >/dev/null; then
-                xdg-open "$url" </dev/null >/dev/null 2>&1 &
-            fi
-        fi
-    done
-) 2>&1
-"#;
+// The terminal outlives individual agent runs. Share its status by canonical project path.
+fn website_state(root: &Path, folder: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let key = Sha256::digest(folder.as_os_str().as_encoded_bytes());
+    root.join(format!("website-{key:x}"))
+}
+
+fn live_website(root: &Path, folder: &Path) -> Option<String> {
+    use rustix::process::{test_kill_process, Pid};
+    let state = fs::read_to_string(website_state(root, folder)).ok()?;
+    let mut fields = state.split_whitespace();
+    let pid = fields.next()?.parse::<i32>().ok().filter(|pid| *pid > 0)?;
+    test_kill_process(Pid::from_raw(pid)?).ok()?;
+    let url = fields.next().filter(|value| {
+        reqwest::Url::parse(value).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+                && url.origin().ascii_serialization() == *value
+        })
+    });
+    Some(url.unwrap_or("starting").to_owned())
+}
 
 #[cfg(target_os = "macos")]
 fn write_terminal_launcher(file: &mut fs::File, folder: &Path, args: &[&str]) -> io::Result<()> {
@@ -2470,8 +2490,32 @@ fn main() {
 }
 
 #[cfg(test)]
+const LOCAL_TEST_ENDPOINT: &str = "http://127.0.0.1:1234/v1";
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_site_is_scoped_to_the_project_and_local_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let project = root.join("one");
+        let state = website_state(root, &project);
+        let pid = std::process::id();
+        fs::write(&state, format!("{pid} http://localhost:5173\n")).unwrap();
+        assert_eq!(
+            live_website(root, &project).as_deref(),
+            Some("http://localhost:5173")
+        );
+        assert!(live_website(root, &root.join("two")).is_none());
+        for url in ["", "https://example.org:5173", "http://localhost:5173/path"] {
+            fs::write(&state, format!("{pid} {url}")).unwrap();
+            assert_eq!(live_website(root, &project).as_deref(), Some("starting"));
+        }
+        fs::write(&state, "0 http://localhost:5173").unwrap();
+        assert!(live_website(root, &project).is_none());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -2784,7 +2828,7 @@ mod tests {
                     setup(
                         &root,
                         &mut run,
-                        "http://127.0.0.1:1234/v1",
+                        crate::LOCAL_TEST_ENDPOINT,
                         None,
                         &scenario,
                         false,
@@ -2844,7 +2888,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires Pi, Herdr and access to the configured LM Studio server"]
+    #[ignore = "requires Pi, Herdr and a local model server"]
     fn live_delegation() {
         tauri::async_runtime::block_on(async {
             let root = std::env::temp_dir().join(format!("spiral-test-{}", Uuid::new_v4()));
@@ -2875,7 +2919,7 @@ mod tests {
             };
             let began = time::Instant::now();
             let result: Result<()> = async {
-                setup(&root, &mut run, "http://127.0.0.1:1234/v1", None, "Smoke test", false).await?;
+                setup(&root, &mut run, crate::LOCAL_TEST_ENDPOINT, None, "Smoke test", false).await?;
                 // A short fixture still needs a cut point for the manual compaction check.
                 let settings = root.join(&run.id).join("pi/settings.json");
                 let mut config: Value = serde_json::from_slice(&fs::read(&settings).map_err(err)?).map_err(err)?;

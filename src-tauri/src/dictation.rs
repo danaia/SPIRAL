@@ -279,6 +279,9 @@ fn microphone_command() -> io::Result<Command> {
     let mut command = Command::new("pw-record");
     command
         .args([
+            // stdout otherwise carries an AU header and big-endian samples.
+            // Waveform, Whisper and WAV encoding all consume headerless PCM.
+            "--raw",
             "--rate",
             "16000",
             "--channels",
@@ -291,7 +294,7 @@ fn microphone_command() -> io::Result<Command> {
             "Communication",
             "-",
         ])
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     Ok(command)
 }
 
@@ -505,6 +508,22 @@ pub(crate) async fn video_transcript(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn pipewire_streams_raw_mono_pcm_for_whisper() {
+        let command = microphone_command().unwrap();
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|s| s.to_str().unwrap())
+            .collect();
+        assert!(args.contains(&"--raw"));
+        assert!(args.windows(2).any(|pair| pair == ["--rate", "16000"]));
+        assert!(args.windows(2).any(|pair| pair == ["--channels", "1"]));
+        assert!(args.windows(2).any(|pair| pair == ["--format", "s16"]));
+        assert_eq!(args.last(), Some(&"-"));
+    }
 
     #[test]
     fn encodes_microphone_pcm_as_mono_wav() {
