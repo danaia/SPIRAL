@@ -9,6 +9,7 @@ mod knowledge;
 mod memory;
 mod metrics;
 mod profiles;
+mod media;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -747,16 +748,30 @@ fn runtime_path() -> Option<std::ffi::OsString> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dedicated_bin = data.map(|data| data.join("spiral-runtime/node_modules/.bin"));
     let local_bin = home.map(|home| home.join(".local/bin"));
-    #[cfg(target_os = "macos")]
-    let package_bins = ["/opt/homebrew/bin", "/usr/local/bin"];
-    #[cfg(not(target_os = "macos"))]
-    let package_bins: [&str; 0] = [];
-    let paths = dedicated_bin
+    let paths: Vec<_> = dedicated_bin
         .into_iter()
         .chain(std::env::split_paths(&path))
         .chain(local_bin)
-        .chain(package_bins.into_iter().map(PathBuf::from));
+        .collect();
+    #[cfg(target_os = "macos")]
+    let paths = add_package_bins(paths);
     std::env::join_paths(paths).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn add_package_bins(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    // Finder's PATH can select the Xcode Git shim before an installed Git.
+    let mut index = paths
+        .iter()
+        .position(|p| p == Path::new("/usr/bin"))
+        .unwrap_or(paths.len());
+    for bin in ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from) {
+        if !paths.contains(&bin) {
+            paths.insert(index, bin);
+            index += 1;
+        }
+    }
+    paths
 }
 
 fn runtime_command(program: &str) -> Command {
@@ -2398,6 +2413,7 @@ fn main() {
             chatgpt::chatgpt_guidance,
             openai_models,
             choose_work_folder,
+            media::pick_media,
             list_profiles,
             delete_profile,
             import_profiles,
@@ -2615,6 +2631,20 @@ mod tests {
             assert!(selection.provider == Provider::Chatgpt);
             assert_eq!(selection.model, expected);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finder_path_prefers_installed_git_and_respects_custom_paths() {
+        let finder = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
+        let paths = add_package_bins(finder.to_vec());
+        assert_eq!(paths[0], Path::new("/opt/homebrew/bin"));
+        assert_eq!(paths[1], Path::new("/usr/local/bin"));
+        assert_eq!(paths[2..], finder);
+
+        let custom = ["/custom", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"]
+            .map(PathBuf::from);
+        assert_eq!(add_package_bins(custom.to_vec()), custom);
     }
 
     #[test]

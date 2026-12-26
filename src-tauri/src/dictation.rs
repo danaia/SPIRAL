@@ -1,4 +1,5 @@
 mod whisper;
+pub(crate) use whisper::Model as WhisperModel;
 
 use crate::{App, Result};
 use reqwest::{multipart, StatusCode};
@@ -481,6 +482,24 @@ fn transcription_error(error: reqwest::Error) -> String {
     } else {
         "Could not reach OpenAI transcription. Check your connection and retry.".into()
     }
+}
+
+pub(crate) async fn video_transcript(
+    root: &std::path::Path,
+    model: whisper::Model,
+    pcm: Vec<u8>,
+) -> Result<String> {
+    let path = model.path(root);
+    tokio::task::spawn_blocking(move || {
+        whisper::transcribe(
+            model,
+            &path,
+            &pcm,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    })
+    .await
+    .map_err(crate::err)?
 }
 
 #[cfg(test)]

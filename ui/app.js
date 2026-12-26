@@ -692,8 +692,8 @@ get("setup").addEventListener("submit", event => {
   event.preventDefault();
   if (dictationSession || busy) return;
   const prompt = get("prompt");
-  const message = prompt.value.trim();
-  if (!message) {
+  const text = prompt.value.trim();
+  if (!text) {
     notice("Enter a message.", true);
     prompt.focus();
     return;
@@ -701,6 +701,7 @@ get("setup").addEventListener("submit", event => {
 
   const recipient = get("followup-recipient").value;
   action(async () => {
+    const message = withVideoNotes(text);
     const images = await readUploads();
     if (active) {
       const roleName = tabs[roles.indexOf(recipient)].textContent;

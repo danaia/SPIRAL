@@ -102,7 +102,11 @@ A ZIP needs a nonempty UTF-8 `AGENTS.md` at its root. It can also include `.spir
 
 For Blender work, start the Blender Lab add-on on `127.0.0.1:9876` and enable **Work in live Blender** before starting a run. The builder can inspect and edit the live scene. The tester receives the scene inspection tool. Use the task brief to specify any file you want the builder to save.
 
-Attach up to four PNG, JPEG, or WebP images per prompt using **Attach images…** or by pasting them into the task field. Images are sent as visual references to the selected role’s vision-capable model and can follow the assignment to later vision-enabled roles. SPIRAL keeps submitted attachments with the run. Strata must have its vision projector enabled and advertise image input in the model catalog.
+Use the media icon beside the microphone to attach up to four images (PNG, JPEG, WebP, 5 MB each) or videos (MOV, MP4, M4V) per prompt. You can also paste images into the task field.
+
+Video requires FFmpeg with ffprobe (`brew install ffmpeg` on macOS or `sudo apt install ffmpeg` on Ubuntu). SPIRAL reads the file in place and samples up to nine frames across the clip into one JPEG. Brief events can be missed. With a local Whisper model active in Dictation, SPIRAL also attempts English transcription of the first minute. Hover over a draft thumbnail to review timing and transcript details. Sending includes the sheet, timestamps and any transcript in the run and passes them to the selected model. SPIRAL does not cache the movie, extracted audio or individual frames.
+
+Images are sent as visual references to the selected role’s vision-capable model and can follow the assignment to later vision-enabled roles. SPIRAL keeps submitted attachments with the run. Strata must have its vision projector enabled and advertise image input in the model catalog.
 
 ## Outcome learning
 

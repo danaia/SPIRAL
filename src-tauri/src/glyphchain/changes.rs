@@ -1,5 +1,4 @@
 use super::*;
-use std::process::Command;
 
 // Keep generated notes separate from lessons backed by a tester and checks.
 #[derive(Serialize)]
@@ -62,7 +61,8 @@ pub(crate) fn recall(
 }
 
 fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
+    let out = crate::runtime_command("git")
+        .into_std()
         .current_dir(folder)
         .args(args)
         .output()
@@ -245,7 +245,8 @@ fn excerpts(
             {
                 continue;
             }
-            let out = Command::new("git")
+            let out = crate::runtime_command("git")
+                .into_std()
                 .current_dir(folder)
                 .args([
                     "diff",

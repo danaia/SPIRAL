@@ -10,11 +10,11 @@ function renderAttachments() {
   const editing = draftImages.length > 0;
   const images = editing ? draftImages : sentImages;
   get("attachment-strip").hidden = images.length === 0;
-  get("attachment-label").textContent = editing ? "Attached images" : "Last sent images";
+  get("attachment-label").textContent = editing ? "Attached media" : "Last sent media";
   list.replaceChildren(...images.map((entry, index) => {
     const item = document.createElement("li");
     item.className = "attachment-thumbnail";
-    item.title = entry.name;
+    item.title = [entry.name, entry.notes].filter(Boolean).join("\n");
     const thumbnail = new Image();
     thumbnail.alt = entry.name;
     thumbnail.src = entry.url;
@@ -45,7 +45,7 @@ function addImages(files) {
     } else if (file.size > MAX_IMAGE_BYTES || !file.size) {
       errors.add("Choose images between 1 byte and 5 MB.");
     } else if (draftImages.length === MAX_ATTACHMENTS) {
-      errors.add("Attach up to four images per message.");
+      errors.add("Attach up to four images or videos per message.");
     } else {
       draftImages.push({ file, name: file.name || "Pasted image", url: URL.createObjectURL(file) });
     }
@@ -55,7 +55,7 @@ function addImages(files) {
 }
 
 function readUploads() {
-  return Promise.all(draftImages.map(({file, name}) => new Promise((resolve, reject) => {
+  return Promise.all(draftImages.map(({file, name, data}) => data ? {name, data} : new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve({ name, data: reader.result.split(",")[1] });
     reader.onerror = () => reject(new Error(`Could not read ${name}.`));
@@ -86,11 +86,24 @@ async function restoreSentImages(images = []) {
   renderAttachments();
 }
 
-get("attach-images").addEventListener("click", () => get("image-files").click());
-get("image-files").addEventListener("change", event => {
-  addImages(event.target.files);
-  event.target.value = "";
-});
+get("attach-images").addEventListener("click", () => action(async () => {
+  const remaining = MAX_ATTACHMENTS - draftImages.length;
+  if (!remaining) throw new Error("Attach up to four images or videos per message.");
+  const model = dictationProvider === "local" ? activeWhisperModel : null;
+  notice("Preparing attachments…");
+  const media = await invoke("pick_media", { remaining, model });
+  for (const item of media) {
+    draftImages.push({ ...item, url: `data:${item.mime};base64,${item.data}` });
+  }
+  renderAttachments();
+  notice(media.some(item => item.notes) ? "Video sampled. Hover over the preview to review timestamps and any transcript before sending." : "");
+}));
+
+function withVideoNotes(message) {
+  return draftImages.reduce((text, item, index) =>
+    item.notes ? `${text}\n\nAttachment ${index + 1} — ${item.notes}` : text, message);
+}
+
 get("prompt").addEventListener("paste", event => {
   const images = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith("image/"));
   if (images.length) {

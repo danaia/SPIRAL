@@ -62,9 +62,7 @@ button, input, select {
 #run-profiles label { min-height: 32px; font-size: 13px; overflow-wrap: anywhere; }
 #run-profiles input { flex: none; }
 #profile-empty { color: var(--ink-muted); font-size: 13px; }
-.attachment-button { justify-self: start; min-height: 36px; font-size: 13px; }
-.prompt-tools button { padding-inline: var(--space-3); }
-#dictate, #cancel-dictation, #open-dictation-settings { min-height: 36px; }
+.prompt-tools button { padding-inline: var(--space-3); min-height: 36px; }
 #dictate { position: relative; }
 #dictate[data-active="true"]:enabled { color: var(--danger-ink); }
 .dictation-check { flex: none; color: var(--success-ink); background: var(--success-soft); border-radius: 50%; }
